@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "blender": {
+      "type": "stdio",
+      "command": "/home/nathan/code-stuff/blender-mcp/.venv/bin/blender-mcp",
+      "args": [],
+      "env": {}
+    }
+  }
+}
