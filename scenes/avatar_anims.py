@@ -38,6 +38,9 @@ KATANA_TILT = 20.0
 ATTACH_KATANA = Matrix.Rotation(R(-KATANA_TILT), 4, "Z") @ Matrix(((0, 0, -1), (0, -1, 0), (-1, 0, 0))).to_4x4()
 ATTACH = {"smg": ATTACH_GUN, "pistol": ATTACH_GUN, "katana": ATTACH_KATANA}
 FINGERS = ("index", "middle", "ring", "pinky")
+# Third person closes the hand like a mitten: only the first joint of each finger turns, by the whole
+# curl, so the other 20 finger bones need no tracks. First person poses all the joints itself.
+FIST_DEG, THUMB_DEG = 108, 62
 
 
 # ------------------------------------------------------------------ maths
@@ -236,13 +239,10 @@ class Rig:
             c, th, ix = curl
             for f in FINGERS:
                 a = ix if f == "index" else c
-                for i, deg in ((1, 66), (2, 78), (3, 48)):
-                    n = "%s_%02d%s" % (f, i, s)
-                    par = self.parent[n]
-                    M[n] = M[par] @ self.L[n] @ Matrix.Rotation(R(-deg * a), 4, "X")
-            for i, (rx, rz) in ((1, (-38, 0)), (2, (-28, 0)), (3, (-38, 0))):
-                n = "thumb_%02d%s" % (i, s)
-                M[n] = M[self.parent[n]] @ self.L[n] @ Matrix.Rotation(R(rx * th), 4, "X")
+                n = f + "_01" + s
+                M[n] = M[Ha] @ self.L[n] @ Matrix.Rotation(R(-FIST_DEG * a), 4, "X")
+            n = "thumb_01" + s
+            M[n] = M[Ha] @ self.L[n] @ Matrix.Rotation(R(-THUMB_DEG * th), 4, "X")
 
         # legs
         for s, foot, pole in (("_l", p["fl"], p["kl"]), ("_r", p["fr"], p["kr"])):
@@ -534,7 +534,8 @@ ANIMS = {
 
 def keyed_bones(rig, upper):
     legs = ("pelvis", "thigh", "calf", "foot", "ball")
-    out = [b.name for b in rig.arm.data.bones if b.use_deform]
+    out = [b.name for b in rig.arm.data.bones if b.use_deform
+           and not (b.name.startswith(FINGERS + ("thumb",)) and "_01_" not in b.name)]
     return [n for n in out if not (upper and n.startswith(legs))]
 
 
@@ -674,7 +675,8 @@ def export(rig, path):
     bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", use_selection=True, export_yup=True, export_apply=False,
                               export_animations=True, export_animation_mode="NLA_TRACKS", export_force_sampling=True,
                               export_optimize_animation_size=False, export_skins=True, export_def_bones=False,
-                              export_anim_single_armature=False, export_morph=False)
+                              export_anim_single_armature=False, export_morph=False,
+                              export_vertex_color="ACTIVE", export_all_vertex_colors=False)
     for t in arm.animation_data.nla_tracks:
         t.mute = True
     arm.location = keep

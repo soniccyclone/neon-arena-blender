@@ -1,14 +1,26 @@
-"""Builds two rigged sci-fi FPS avatars (male + female) with neon-line armour.
+"""Builds two rigged sci-fi FPS avatars (male + female) with neon-line armour, at a GameCube-era budget.
 
-Everything is generated: meshes are lofted tubes with analytic skin weights,
-so there is no dependence on automatic weighting. Re-running rebuilds the file.
+    blender -b --python scenes/avatars.py
+
+Writes scenes/avatars.blend and exports/Avatar_*.glb/.fbx (rest pose). Run avatar_anims.py next: it
+adds the animations and exports into the game.
+
+Everything is generated: meshes are lofted tubes with analytic skin weights, so there is no
+dependence on automatic weighting. How the triangle count stays under 3,000 per character:
+  - each limb is one closed tube whose profile steps out where an armour plate sits, instead of a
+    plate shell over a hidden body underneath;
+  - rings only at joints, plate edges and where the outline curves;
+  - neon lines are thin ribbons laid on the facets, so they add no columns to the tube;
+  - dark creases are baked into vertex colour (COLOR_0, white = unoccluded).
 """
 import bpy, bmesh, math
 from pathlib import Path
 from mathutils import Vector, geometry
+from mathutils.bvhtree import BVHTree
 
 # __file__ is set by tools/call.py when this runs through the MCP server.
 OUT = str(Path(__file__).resolve().parent / "avatars.blend")
+EXPORTS = Path(__file__).resolve().parent.parent / "exports"
 SUIT, ARMOR, VISOR, GLOW = 0, 1, 2, 3
 
 
@@ -68,24 +80,18 @@ class Tube:
         return (c, max(cr(p0[1], p1[1], p2[1], p3[1]), 1e-4), max(cr(p0[2], p1[2], p2[2], p3[2]), 1e-4),
                 max(cr(p0[3], p1[3], p2[3], p3[3]), 1.5))
 
-    def point(self, th, s, off=0.0):
+    def point(self, th, s, off=0.0, dn=0.0, fat=1.0):
+        """Surface point at angle th (degrees), offset outwards; dn squares the section off."""
         c, ru, rv, n = self.params(s)
+        n += dn
         co, si = math.cos(math.radians(th)), math.sin(math.radians(th))
-        r = (abs(co / (ru + off)) ** n + abs(si / (rv + off)) ** n) ** (-1.0 / n)
-        return c + self.u * (r * co) + self.v * (r * si), c
+        r = (abs(co / (ru + off)) ** n + abs(si / (rv + off)) ** n) ** (-1.0 / n) * fat
+        return c + self.u * (r * co) + self.v * (r * si)
 
-    def shell(self, s0, s1, off, n=4, dn=0.4, tuck=0.012, eps=0.05):
-        """Hard armour plate hugging this tube between s0 and s1."""
-        n = max(n, math.ceil((s1 - s0) * 3) + 1)
-        ss = [s0] + [s0 + eps + (s1 - s0 - 2 * eps) * i / (n - 1) for i in range(n)] + [s1]
-        rings = []
-        for i, sv in enumerate(ss):
-            c, ru, rv, nn = self.params(sv)
-            o = -tuck if i in (0, len(ss) - 1) else off
-            rings.append((c, ru + o, rv + o, nn + dn))
-        t = Tube(rings, self.u, self.v, smooth=False)
-        t.vrange = (s0 / (self.N - 1), s1 / (self.N - 1))
-        return t
+    def ds(self, s, dist):
+        """How far s moves for a distance (m) along the tube."""
+        a, b = max(0.0, s - 0.05), min(self.N - 1.0, s + 0.05)
+        return dist * (b - a) / max((self.params(b)[0] - self.params(a)[0]).length, 1e-5)
 
 
 class MB:
@@ -95,6 +101,7 @@ class MB:
         self.bm = bmesh.new()
         self.w = []
         self.uv = self.bm.loops.layers.uv.new("UVMap")
+        self.decal = self.bm.faces.layers.int.new("decal")   # neon ribbons: ignored by the occlusion bake
 
     def vert(self, co, w, mirror):
         if mirror:
@@ -104,7 +111,7 @@ class MB:
         self.w.append({k: v / t for k, v in w.items()})
         return self.bm.verts.new(co)
 
-    def face(self, vs, mat, out, uvs):
+    def face(self, vs, mat, out, uvs, decal=0):
         n = geometry.normal([v.co for v in vs])
         if n.dot(out) < 0:
             vs, uvs = vs[::-1], uvs[::-1]
@@ -114,100 +121,113 @@ class MB:
             return
         f.material_index = mat
         f.smooth = True
+        f[self.decal] = decal
         for l, uv in zip(f.loops, uvs):
             l[self.uv].uv = uv
 
 
-def add_tube(mb, tube, wf, mat, nseg=12, sub=2, regions=(), caps=(True, True), mirror=False, tnorm=False, uvrect=None):
-    smax = tube.N - 1.0
-    regs = []
-    for r in regions:
-        a0, a1, s0, s1, m = r[:5]
-        if tnorm:
-            s0, s1 = s0 * smax, s1 * smax
-        regs.append((a0, a1, s0, s1, m))
-        if len(r) > 5 and r[5]:
-            regs.append((-a1, -a0, s0, s1, m))
-    bA, bS = set(), set()
-    for a0, a1, s0, s1, m in regs:
-        if not (a0 <= -180 and a1 >= 180):
-            for a in (a0, a1):
-                bA.add(round(a - 360 if a >= 180 else a, 3))
-        for s in (s0, s1):
-            if 0 < s < smax:
-                bS.add(round(s, 4))
-    step = 360.0 / nseg
-    tol = min(4.0, step * 0.3)
-
-    def far(a):
-        return all(min(abs(a - b), 360 - abs(a - b)) > tol for b in bA)
-
-    A = sorted(bA | {round(-180 + step * i, 3) for i in range(nseg) if far(-180 + step * i)})
-    base = [k / sub for k in range(int(smax * sub) + 1)]
-    S = sorted(bS | {round(s, 4) for s in base if all(abs(s - b) > 0.3 / sub for b in bS)})
-    nA = len(A)
-    fx = (lambda v: Vector((-v.x, v.y, v.z))) if mirror else (lambda v: v)
-    u0, v0, u1, v1 = uvrect or (0, 0, 1, 1)
-    if hasattr(tube, "vrange"):
-        v0, v1 = v0 + (v1 - v0) * tube.vrange[0], v0 + (v1 - v0) * tube.vrange[1]
-
-    def uv(th, s):
-        return (u0 + (u1 - u0) * (th + 180) / 360.0, v0 + (v1 - v0) * s / smax)
-
-    V = []
-    for s in S:
-        row = []
-        for a in A:
-            p, _ = tube.point(a, s)
-            row.append(mb.vert(p, wf(p, s), mirror))
-        V.append(row)
-    for j in range(len(S) - 1):
-        sm = (S[j] + S[j + 1]) / 2
-        for i in range(nA):
-            i2 = (i + 1) % nA
-            th0, th1 = A[i], A[i2] if i2 else A[0] + 360
-            tm = (th0 + th1) / 2
-            tmn = tm - 360 if tm >= 180 else tm
-            m = mat
-            for a0, a1, s0, s1, rm in regs:
-                if a0 <= tmn <= a1 and s0 <= sm <= s1:
-                    m = rm
-                    break
-            p, c = tube.point(tm, sm)
-            mb.face([V[j][i], V[j][i2], V[j + 1][i2], V[j + 1][i]], m, fx(p - c),
-                    [uv(th0, S[j]), uv(th1, S[j]), uv(th1, S[j + 1]), uv(th0, S[j + 1])])
-    for end, on in ((0, caps[0]), (-1, caps[1])):
-        if on:
-            s_end = S[end]
-            c0 = tube.params(s_end)[0]
-            c1 = tube.params(s_end + (0.5 if end == 0 else -0.5))[0]
-            mb.face(list(V[end]), mat, fx(c0 - c1), [uv(a, s_end) for a in A])
+LIP = 0.002    # length (m) of the step at a plate's edge
 
 
-def add_trace(mb, tube, path, wf, width=0.007, off=0.0035, mirror=False, sym=False, tnorm=False):
-    """A thin glowing ribbon following (angle, s) waypoints just above a tube's surface."""
-    smax = tube.N - 1.0
-    for sign in ((1, -1) if sym else (1,)):
-        pts = []
-        for (a0, s0), (a1, s1) in zip(path, path[1:]):
-            if tnorm:
-                s0, s1 = s0 * smax, s1 * smax
-            n = max(1, math.ceil(max(abs(a1 - a0) / 8.0, abs(s1 - s0) / 0.2)))
-            for i in range(n + (1 if (a1, s1 / (smax if tnorm else 1)) == tuple(path[-1]) else 0)):
-                t = i / n
-                pts.append((sign * (a0 + (a1 - a0) * t), s0 + (s1 - s0) * t))
-        P = [tube.point(a, s, off) for a, s in pts]
-        fx = (lambda v: Vector((-v.x, v.y, v.z))) if mirror else (lambda v: v)
-        rows = []
-        for i, (p, c) in enumerate(P):
-            r = (p - c).normalized()
-            tan = (P[min(i + 1, len(P) - 1)][0] - P[max(i - 1, 0)][0]).normalized()
-            side = tan.cross(r).normalized() * (width / 2)
-            w = wf(p, pts[i][1])
-            rows.append((mb.vert(p - side, w, mirror), mb.vert(p + side, w, mirror), fx(r)))
-        uvs = [cell(15)[:2]] * 4
-        for a, b in zip(rows, rows[1:]):
-            mb.face([a[0], a[1], b[1], b[0]], GLOW, a[2], uvs)
+def plate(s0, s1, off, dn=0.3, mid=(), glow=None, mat=ARMOR):
+    """Armour between s0 and s1. mid = extra rings (s, or (s, bulge)), glow = (from, to) lit band, as fractions."""
+    return s0, s1, off, dn, tuple(mid), glow, mat
+
+
+def columns(n):
+    """n column angles with a facet (not an edge) facing 0 degrees, so neon lines lie flat."""
+    return [-180 + 360.0 / n * (i + 0.5) for i in range(n)]
+
+
+class Loft:
+    """One closed tube: body suit at the given knots, stepping outwards where plates sit."""
+
+    def __init__(self, mb, tube, wf, cols, knots, plates=(), mat=SUIT, caps=(False, False), mirror=False, uvrect=None):
+        self.mb, self.tube, self.wf, self.mirror = mb, tube, wf, mirror
+        self.A = A = sorted(cols) if hasattr(cols, "__len__") else columns(cols)
+        nA, smax = len(A), tube.N - 1.0
+        # Widen so the facets' average radius, not their corners, matches the round shape.
+        fat = 2.0 / (1.0 + math.cos(math.pi / nA))
+        steps = [(k, 0.0, 0.0, mat) for k in knots if not any(p[0] < k < p[1] for p in plates)]
+        for s0, s1, off, dn, mid, glow, m in plates:
+            l0, l1 = tube.ds(s0, LIP), tube.ds(s1, LIP)
+            inner = [(q if isinstance(q, tuple) else (q, 0.0)) + (m,) for q in mid]
+            if glow:
+                g0, g1 = (s0 + (s1 - s0) * g for g in glow)
+                inner += [(g0, 0.0, GLOW), (g1, 0.0, m)]
+            steps += [(s0, 0.0, 0.0, m), (s0 + l0, off, dn, m)] + [(q, off + o, dn, im) for q, o, im in inner]
+            steps += [(s1 - l1, off, dn, m), (s1, 0.0, 0.0, mat)]
+        steps.sort(key=lambda r: r[0])                  # (s, offset, squareness, material up to the next ring)
+        # Plates that touch share one ring at the bottom of the groove.
+        steps = [r for r, nx in zip(steps, steps[1:] + [None]) if not nx or r[:3] != nx[:3]]
+        self.S = [r[0] for r in steps]
+        self.P = [[tube.point(a, sv, off, dn, fat) for a in A] for sv, off, dn, _m in steps]
+        u0, v0, u1, v1 = uvrect or (0, 0, 1, 1)
+        uv = lambda a, sv: (u0 + (u1 - u0) * (a + 180) / 360.0, v0 + (v1 - v0) * sv / smax)
+        V = [[mb.vert(p, wf(p, sv), mirror) for p in row] for sv, row in zip(self.S, self.P)]
+        for j in range(len(V) - 1):
+            axis = (tube.params(self.S[j])[0] + tube.params(self.S[j + 1])[0]) / 2
+            for i in range(nA):
+                i2 = (i + 1) % nA
+                a0, a1 = A[i], A[i2] if i2 else A[0] + 360
+                q = [self.P[j][i], self.P[j][i2], self.P[j + 1][i2], self.P[j + 1][i]]
+                mb.face([V[j][i], V[j][i2], V[j + 1][i2], V[j + 1][i]], self.face_mat(steps[j], a0, a1),
+                        self.fx(sum(q, Vector()) / 4 - axis),
+                        [uv(a0, self.S[j]), uv(a1, self.S[j]), uv(a1, self.S[j + 1]), uv(a0, self.S[j + 1])])
+        for end, on in ((0, caps[0]), (-1, caps[1])):
+            if on:
+                sv = self.S[end]
+                out = tube.params(sv)[0] - tube.params(sv + (0.5 if end == 0 else -0.5))[0]
+                mb.face(list(V[end]), mat, self.fx(out), [uv(a, sv) for a in A])
+
+    def face_mat(self, step, a0, a1):
+        return step[3]
+
+    def fx(self, v):
+        return Vector((-v.x, v.y, v.z)) if self.mirror else v
+
+    def at(self, a, s):
+        """Point and normal on the facets themselves at angle a, parameter s."""
+        A, S, n = self.A, self.S, len(self.A)
+        a = (a - A[0]) % 360 + A[0]
+        i = max(k for k in range(n) if A[k] <= a + 1e-6)
+        i2, a1 = (i + 1) % n, A[i + 1] if i + 1 < n else A[0] + 360
+        j = max(0, min(len(S) - 2, max([k for k in range(len(S)) if S[k] <= s + 1e-6] or [0])))
+        t, r = (a - A[i]) / (a1 - A[i]), (s - S[j]) / max(S[j + 1] - S[j], 1e-9)
+        p00, p01, p10, p11 = self.P[j][i], self.P[j][i2], self.P[j + 1][i], self.P[j + 1][i2]
+        p = p00.lerp(p01, t).lerp(p10.lerp(p11, t), r)
+        nrm = (p01 - p00 + p11 - p10).cross(p10 - p00 + p11 - p01).normalized()
+        if nrm.dot(p - self.tube.params(s)[0]) < 0:
+            nrm = -nrm
+        return p, nrm
+
+    def trace(self, path, width=0.011, off=0.003, sym=False):
+        """A thin glowing ribbon along (angle, s) waypoints, cut wherever it crosses a facet edge."""
+        for sign in ((1, -1) if sym else (1,)):
+            pts = []
+            for (a0, s0), (a1, s1) in zip(path, path[1:]):
+                cuts = {0.0, 1.0}
+                a0, a1 = a0 * sign, a1 * sign
+                for a in self.A:
+                    for w in (a - 360, a, a + 360):
+                        if min(a0, a1) < w < max(a0, a1):
+                            cuts.add((w - a0) / (a1 - a0))
+                for sv in self.S:
+                    if min(s0, s1) < sv < max(s0, s1):
+                        cuts.add((sv - s0) / (s1 - s0))
+                for t in sorted(cuts):
+                    pt = (a0 + (a1 - a0) * t, s0 + (s1 - s0) * t)
+                    P = self.at(*pt)
+                    if not pts or (P[0] - pts[-1][1][0]).length > 0.006:
+                        pts.append((pt, P))
+            rows = []
+            for i, ((a, sv), (p, nrm)) in enumerate(pts):
+                tan = (pts[min(i + 1, len(pts) - 1)][1][0] - pts[max(i - 1, 0)][1][0]).normalized()
+                side, w = tan.cross(nrm).normalized() * (width / 2), self.wf(p, sv)
+                p = p + nrm * off
+                rows.append((self.mb.vert(p - side, w, self.mirror), self.mb.vert(p + side, w, self.mirror), self.fx(nrm)))
+            for a, b in zip(rows, rows[1:]):
+                self.mb.face([a[0], a[1], b[1], b[0]], GLOW, a[2], [cell(15)[:2]] * 4, decal=1)
 
 
 def material(name, rgb, rough=0.6, metal=0.0, emit=0.0):
@@ -327,42 +347,72 @@ def skeleton(P):
     return B
 
 
-def view3d():
-    win = bpy.context.window or bpy.context.window_manager.windows[0]
-    area = next(a for a in win.screen.areas if a.type == "VIEW_3D")
-    return dict(window=win, area=area, region=next(r for r in area.regions if r.type == "WINDOW"))
-
-
 def build_armature(name, P, coll):
     arm = bpy.data.objects.new(name, bpy.data.armatures.new(name))
     coll.objects.link(arm)
     bones = skeleton(P)
-    with bpy.context.temp_override(**view3d()):
-        bpy.context.view_layer.objects.active = arm
-        bpy.ops.object.mode_set(mode="EDIT")
-        eb = arm.data.edit_bones
-        for bname, parent, head, tail, connect, deform, roll in bones:
-            e = eb.new(bname)
-            e.head, e.tail = head, tail
-            e.align_roll(roll)
-            e.use_deform = deform
-            if parent:
-                e.parent = eb[parent]
-                e.use_connect = connect
-        bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.context.view_layer.objects.active = arm
+    bpy.ops.object.mode_set(mode="EDIT")
+    eb = arm.data.edit_bones
+    for bname, parent, head, tail, connect, deform, roll in bones:
+        e = eb.new(bname)
+        e.head, e.tail = head, tail
+        e.align_roll(roll)
+        e.use_deform = deform
+        if parent:
+            e.parent = eb[parent]
+            e.use_connect = connect
+    bpy.ops.object.mode_set(mode="OBJECT")
     arm.show_in_front = True
     arm.data.display_type = "STICK"
     return arm, [b[0] for b in bones]
 
 
+def bake_occlusion(parts, rays=96, reach=0.22, strength=0.75, floor=0.35):
+    """Ambient occlusion of the rest pose into a colour per face corner. Neon stays white."""
+    verts, polys = [], []
+    for mb in parts:
+        base = len(verts)
+        mb.bm.verts.index_update()
+        verts += [v.co.copy() for v in mb.bm.verts]
+        polys += [[base + v.index for v in f.verts] for f in mb.bm.faces if not f[mb.decal]]
+    tree = BVHTree.FromPolygons(verts, polys)
+    dirs = []
+    for i in range(rays):                               # even spread over the sphere
+        z, a = 1 - (2 * i + 1) / rays, i * math.pi * (3 - math.sqrt(5))
+        r = math.sqrt(1 - z * z)
+        dirs.append(Vector((r * math.cos(a), r * math.sin(a), z)))
+    for mb in parts:
+        layer = mb.bm.loops.layers.float_color.new("Col")
+        mb.bm.normal_update()
+        for v in mb.bm.verts:
+            # the faces on each side of a hard edge see different things
+            for f in v.link_faces:
+                n = sum((g.normal for g in v.link_faces if g.normal.dot(f.normal) > 0.47), Vector()).normalized()
+                hit = total = 0.0
+                for d in dirs:
+                    c = d.dot(n)
+                    if c > 0.05:
+                        total += c
+                        dist = tree.ray_cast(v.co + n * 0.003, d, reach)[3]
+                        if dist is not None:
+                            hit += c * (1 - dist / reach)
+                k = 1.0 if f.material_index == GLOW else max(floor, 1 - strength * hit / total)
+                for l in f.loops:
+                    if l.vert == v:
+                        l[layer] = (k, k, k, 1.0)
+
+
 def finish(mb, name, mats, arm, order, coll):
     bm = mb.bm
     bm.normal_update()
+    # Hard edges at plate steps only; the few-sided tubes must still shade as round.
     for e in bm.edges:
-        if len(e.link_faces) == 2 and e.calc_face_angle(0.0) > math.radians(40):
+        if len(e.link_faces) == 2 and e.calc_face_angle(0.0) > math.radians(62):
             e.smooth = False
     me = bpy.data.meshes.new(name)
     bm.to_mesh(me)
+    me.color_attributes.active_color_index = me.color_attributes.render_color_index = 0
     tris = sum(len(f.verts) - 2 for f in bm.faces)
     bm.free()
     for m in mats:
@@ -409,8 +459,10 @@ def build_avatar(sex, label, glow, x_offset):
         return w
 
     def w_leg(p, s):
+        # A wide blend at the knee keeps the kneecap round when crouching; it has only three rings.
+        near = abs(p.z - P["knee"]) < 0.1
         return chain(-p.z, [("pelvis", 0), ("thigh_l", -(P["hip"] + 0.03)), ("calf_l", -P["knee"]),
-                            ("foot_l", -P["ankle"])], 0.04)
+                            ("foot_l", -P["ankle"])], 0.06 if near else 0.04)
 
     def w_foot(p, s):
         return chain(-p.y, [("foot_l", 0), ("ball_l", -P["ball_y"])], 0.02)
@@ -424,24 +476,20 @@ def build_avatar(sex, label, glow, x_offset):
 
     # ---- body: torso, legs, feet
     body = MB()
-    torso = Tube([((0, yc, z * k), fb, side, n) for z, side, fb, yc, n in (TORSO_F if f else TORSO_M)], front, left)
-    add_tube(body, torso, w_torso, SUIT, nseg=20, sub=3, uvrect=cell(0))
-    add_tube(body, torso.shell(0.9, 2.55, 0.012, dn=0.2), w_torso, ARMOR, nseg=20, sub=1, caps=(0, 0), uvrect=cell(1))
-    add_tube(body, torso.shell(2.6, 3.15, 0.012, n=2), w_torso, ARMOR, nseg=20, sub=1, caps=(0, 0), tnorm=True,
-             regions=[(-180, 180, 0.42, 0.58, GLOW)], uvrect=cell(1))
-    add_tube(body, torso.shell(4.15, 4.9, 0.007, n=2), w_torso, ARMOR, nseg=20, sub=1, caps=(0, 0), uvrect=cell(1))
-    chest = torso.shell(5.1, 8.45, 0.011, n=6, dn=0.4)
+    torso_t = Tube([((0, yc, z * k), fb, side, n) for z, side, fb, yc, n in (TORSO_F if f else TORSO_M)], front, left)
+    c0, c1 = 5.0, 8.45                                    # chest plate
+    torso = Loft(body, torso_t, w_torso, 12, (0, 3.65, 9.0, 10.2), (
+        plate(0.9, 2.58, 0.012, 0.2, mid=(1.7,)), plate(2.58, 3.15, 0.012, glow=(0.36, 0.64)),
+        plate(4.15, c0, 0.007), plate(c0, c1, 0.011, 0.4, mid=(6, 7, 7.8))), caps=(True, False), uvrect=cell(1))
     if f:
-        cr = [(178, 180, 0.08, 0.9, GLOW, True)]
-        ct = [[(0, 0.22), (34, 0.74), (66, 0.74)], [(180, 0.2), (150, 0.62), (118, 0.62)]]
+        lines = [([(0, 0.22), (34, 0.74), (66, 0.74)], True), ([(180, 0.2), (150, 0.62), (118, 0.62)], True),
+                 ([(180, 0.08), (180, 0.9)], False)]
     else:
-        cr = [(-2, 2, 0.12, 0.72, GLOW), (178, 180, 0.08, 0.9, GLOW, True)]
-        ct = [[(2.5, 0.6), (30, 0.78), (62, 0.78)], [(2.5, 0.3), (40, 0.3), (60, 0.12)],
-              [(177, 0.5), (150, 0.72), (115, 0.72)]]
-    add_tube(body, chest, w_torso, ARMOR, nseg=20, sub=1, caps=(0, 0), tnorm=True, regions=cr, uvrect=cell(1))
-    for path in ct:
-        add_trace(body, chest, path, w_torso, sym=True, tnorm=True)
-    add_tube(body, torso.shell(8.9, 9.9, 0.008, n=2), w_torso, ARMOR, nseg=20, sub=1, caps=(0, 0), uvrect=cell(1))
+        lines = [([(0, 0.6), (30, 0.78), (62, 0.78)], True), ([(0, 0.3), (40, 0.3), (60, 0.12)], True),
+                 ([(180, 0.5), (150, 0.72), (115, 0.72)], True), ([(0, 0.12), (0, 0.72)], False),
+                 ([(180, 0.08), (180, 0.9)], False)]
+    for path, sym in lines:
+        torso.trace([(a, c0 + (c1 - c0) * t) for a, t in path], sym=sym, off=0.005)
 
     def legx(z):
         if z >= P["knee"]:
@@ -451,48 +499,46 @@ def build_avatar(sex, label, glow, x_offset):
         return P["ank_x"] + (P["knee_x"] - P["ank_x"]) * t
 
     lt = P["lt"]
-    LEG = [(P["hip"] + 0.05 * k, 0.07, 0.075, 0.0, 2.0), (P["hip"] - 0.04 * k, 0.09, 0.095, 0.0, 2.0),
+    LEG = [(P["hip"] + 0.03 * k, 0.045, 0.05, 0.0, 2.0), (P["hip"] - 0.04 * k, 0.09, 0.095, 0.0, 2.0),
            (P["hip"] - 0.2 * k, 0.078, 0.084, 0.0, 2.0), (P["knee"] + 0.08 * k, 0.06, 0.064, -0.004, 2.0),
            (P["knee"], 0.054, 0.058, -0.008, 2.2), (P["knee"] - 0.12 * k, 0.054, 0.06, 0.012, 2.0),
            (P["knee"] - 0.28 * k, 0.043, 0.046, 0.008, 2.0), (P["ankle"] + 0.03 * k, 0.036, 0.04, 0.004, 2.0),
            (P["ankle"] - 0.03 * k, 0.036, 0.042, 0.0, 2.0)]
-    leg = Tube([((legx(z), yc, z), fb * lt, side * lt, n) for z, side, fb, yc, n in LEG], front, left)
+    leg_t = Tube([((legx(z), yc, z), fb * lt, side * lt, n) for z, side, fb, yc, n in LEG], front, left)
     fs = k * (0.94 if f else 1.0)
     FOOT = [(0.075, 0.028, 0.03, 3.0, 0.04), (0.05, 0.042, 0.05, 3.5, 0.05), (-0.02, 0.044, 0.052, 3.5, 0.052),
             (-0.09, 0.05, 0.036, 3.5, 0.036), (-0.16, 0.046, 0.028, 3.5, 0.028), (-0.20, 0.034, 0.02, 3.0, 0.02)]
-    foot = Tube([((P["ank_x"], y * fs, cz * fs), rx * fs, rz * fs, n) for y, rx, rz, n, cz in FOOT], left, upv)
+    foot_t = Tube([((P["ank_x"], y * fs, cz * fs), rx * fs, rz * fs, n) for y, rx, rz, n, cz in FOOT], left, upv)
     for mir in (False, True):
-        kw = dict(mirror=mir, uvrect=cell(3), caps=(0, 0), tnorm=True)
-        add_tube(body, leg, w_leg, SUIT, nseg=12, sub=3, mirror=mir, uvrect=cell(2))
-        add_tube(body, leg.shell(1.15, 2.85, 0.008), w_leg, ARMOR, sub=1, regions=[(86, 94, 0.1, 0.9, GLOW)], **kw)
-        add_tube(body, leg.shell(3.6, 4.45, 0.012, n=3, dn=0.6), w_leg, ARMOR, sub=1,
-                 regions=[(-30, 30, 0.44, 0.56, GLOW)], **kw)
-        add_tube(body, leg.shell(4.8, 6.85, 0.009, dn=0.5), w_leg, ARMOR, sub=1,
-                 regions=[(-7, 7, 0.1, 0.9, GLOW)], **kw)
-        add_tube(body, leg.shell(7.05, 8.0, 0.010, n=2, dn=0.6), w_leg, ARMOR, sub=1,
-                 regions=[(-180, 180, 0.45, 0.58, GLOW)], **kw)
-        add_tube(body, foot, w_foot, ARMOR, nseg=12, sub=2, mirror=mir, uvrect=cell(4),
-                 regions=[(86, 94, 2.4, 4.6, GLOW)])
+        leg = Loft(body, leg_t, w_leg, 8, (0,), (
+            plate(1.15, 2.85, 0.008), plate(3.55, 4.45, 0.009, 0.4, mid=((4, 0.009),)),
+            plate(4.8, 6.85, 0.009, 0.5, mid=(5.4,)), plate(7.05, 7.95, 0.010, 0.6, glow=(0.36, 0.66))),
+            mirror=mir, uvrect=cell(3))
+        leg.trace([(90, 1.32), (90, 2.68)])
+        leg.trace([(-21, 3.82), (21, 3.82)], width=0.016)
+        leg.trace([(0, 5.0), (0, 6.65)])
+        foot = Loft(body, foot_t, w_foot, 8, (0, 1, 2, 3, 4, 5), mat=ARMOR, caps=(True, True), mirror=mir, uvrect=cell(4))
+        foot.trace([(90, 2.4), (90, 4.6)])
 
-    # ---- arms and hands
+    # ---- arms and hands. Also seen up close in first person, so the forearm and fingers get more.
     arms = MB()
     at, hs, sx, ex, wx, z = P["at"], P["hs"], P["sh_x"], P["elbow"], P["wrist"], P["sh"]
     ARM = [(sx - 0.04, 0.045, 0.05, 2.0), (sx + 0.02, 0.056, 0.06, 2.0), (sx + 0.13 * k, 0.05, 0.05, 2.0),
            (ex - 0.05, 0.043, 0.043, 2.0), (ex, 0.041, 0.041, 2.2), (ex + 0.07 * k, 0.046, 0.042, 2.0),
-           (ex + 0.17 * k, 0.039, 0.035, 2.0), (wx - 0.02, 0.03, 0.025, 2.3), (wx + 0.01, 0.03, 0.023, 2.5)]
+           (ex + 0.17 * k, 0.039, 0.035, 2.0), (wx - 0.02, 0.03, 0.025, 2.3), (wx + 0.015, 0.02, 0.012, 2.5)]   # tapers into the palm
     arm_t = Tube([((x, 0, z), fb * at, ud * at, n) for x, fb, ud, n in ARM], front, upv)
     PALM = [(0.0, 0.029, 0.021, 3.0), (0.03, 0.04, 0.017, 3.5), (0.085, 0.041, 0.014, 3.5), (0.095, 0.036, 0.011, 3.0)]
-    palm = Tube([((wx + dx * hs, 0, z), ry * hs, rz * hs, n) for dx, ry, rz, n in PALM], front, upv, smooth=False)
+    palm_t = Tube([((wx + dx * hs, 0, z), ry * hs, rz * hs, n) for dx, ry, rz, n in PALM], front, upv, smooth=False)
     for mir in (False, True):
-        kw = dict(mirror=mir, uvrect=cell(1), caps=(0, 0), tnorm=True, sub=1)
-        add_tube(arms, arm_t, w_arm, SUIT, nseg=12, sub=3, mirror=mir, uvrect=cell(0))
-        add_tube(arms, arm_t.shell(0.55, 1.9, 0.016, n=3, dn=0.8), w_arm, ARMOR,
-                 regions=[(84, 96, 0.15, 0.85, GLOW)], **kw)
-        add_tube(arms, arm_t.shell(2.1, 2.9, 0.008, n=2), w_arm, ARMOR, regions=[(-180, 180, 0.45, 0.55, GLOW)], **kw)
-        add_tube(arms, arm_t.shell(4.95, 7.5, 0.009, dn=0.6), w_arm, ARMOR,
-                 regions=[(84, 96, 0.1, 0.72, GLOW), (-180, 180, 0.82, 0.87, GLOW)], **kw)
-        add_tube(arms, palm, w_arm, ARMOR, nseg=12, sub=1, mirror=mir, uvrect=cell(2),
-                 regions=[(78, 102, 1.2, 2.0, GLOW)])
+        upper = Loft(arms, arm_t, w_arm, 8, (0, 4, 5.05), (
+            plate(0.55, 1.9, 0.016, 0.8, mid=(1.2,)), plate(2.1, 2.9, 0.008, glow=(0.38, 0.62))),
+            mirror=mir, uvrect=cell(1))
+        upper.trace([(90, 0.75), (90, 1.7)])
+        fore = Loft(arms, arm_t, w_arm, 10, (8,), (
+            plate(4.95, 7.5, 0.009, 0.6, mid=(5.9,), glow=(0.80, 0.87)),), mirror=mir, uvrect=cell(1))
+        fore.trace([(90, 5.2), (90, 6.8)], width=0.009)
+        palm = Loft(arms, palm_t, w_arm, 8, (0, 1, 2, 3), mat=ARMOR, caps=(False, True), mirror=mir, uvrect=cell(2))
+        palm.trace([(90, 1.2), (90, 2.0)], width=0.014, off=0.002)
         for fi, (name, base, d, Ls, r) in enumerate(finger_defs(P)):
             fu = d.cross(Vector(upv)).normalized()
             fv = fu.cross(d).normalized()
@@ -507,24 +553,37 @@ def build_avatar(sex, label, glow, x_offset):
                 return chain((p - base).dot(d), [("hand_l", 0), (name + "_01_l", 0.0), (name + "_02_l", Ls[0]),
                                                  (name + "_03_l", Ls[0] + Ls[1])], 0.006)
 
-            add_tube(arms, ft, w_finger, SUIT, nseg=6, sub=2, mirror=mir, uvrect=cell(3, u0=fi / 5, u1=(fi + 1) / 5))
+            Loft(arms, ft, w_finger, 5, (0, 1, 2, 3), caps=(False, True), mirror=mir,
+                 uvrect=cell(3, u0=fi / 5, u1=(fi + 1) / 5))
 
-    # ---- helmet
+    # ---- helmet: columns at the visor's edges, rings at its top and bottom
     head = MB()
-    helm = Tube([((0, yc, P["hb"] + dz * k), fb * k, side * k, n) for dz, side, fb, yc, n in (HELM_F if f else HELM_M)],
-                front, left)
-    if f:
-        hr = [(-60, 60, 2.3, 4.9, VISOR), (-66, 66, 2.15, 2.3, GLOW), (-66, 66, 4.9, 5.05, GLOW),
-              (60, 66, 2.15, 5.05, GLOW, True), (8, 13, 5.05, 8.0, GLOW, True), (177, 180, 1.2, 8.0, GLOW, True)]
-        ht = [[(66, 2.6), (100, 2.6), (130, 4.2), (165, 4.2)]]
-    else:
-        hr = [(-72, 72, 2.45, 4.6, VISOR), (-78, 78, 2.3, 2.45, GLOW), (-78, 78, 4.6, 4.75, GLOW),
-              (72, 78, 2.3, 4.75, GLOW, True), (-3, 3, 4.75, 8.0, GLOW), (177, 180, 1.2, 8.0, GLOW, True)]
-        ht = [[(78, 3.5), (110, 3.5), (135, 2.2), (160, 2.2)]]
-    add_tube(head, helm, w_head, ARMOR, nseg=24, sub=3, regions=hr, uvrect=(0.02, 0.02, 0.98, 0.98))
-    for path in ht:
-        add_trace(head, helm, path, w_head, sym=True)
+    helm_t = Tube([((0, yc, P["hb"] + dz * k), fb * k, side * k, n) for dz, side, fb, yc, n in (HELM_F if f else HELM_M)],
+                  front, left)
+    va, fa, v0, v1 = (60, 67, 2.3, 4.9) if f else (72, 79, 2.45, 4.6)
+    fr = 0.17                                             # neon frame, in rings
+    front_cols = [va * t for t in (-1, -0.6, -0.2, 0.2, 0.6, 1)]
+    back_cols = [fa + (360 - 2 * fa) * i / 7 for i in range(8)]
+    cols = [a if a < 180 else a - 360 for a in front_cols + back_cols]
 
+    class Helmet(Loft):
+        def face_mat(self, step, a0, a1):
+            mid = ((a0 + a1) / 2 + 180) % 360 - 180
+            if abs(mid) > fa or not v0 - fr - 1e-6 <= step[0] < v1 + fr - 1e-6:
+                return ARMOR
+            return VISOR if abs(mid) < va and v0 - 1e-6 <= step[0] < v1 - 1e-6 else GLOW
+
+    helm = Helmet(head, helm_t, w_head, cols, (0, 1, v0 - fr, v0, 3.5, v1, v1 + fr, 6.1, 7.2, 8), mat=ARMOR,
+                  caps=(True, True), uvrect=(0.02, 0.02, 0.98, 0.98))
+    if f:
+        helm.trace([(10.5, v1 + fr), (10.5, 7.7)], sym=True, width=0.009)
+        helm.trace([(fa, 2.6), (100, 2.6), (130, 4.2), (165, 4.2)], sym=True, width=0.009)
+    else:
+        helm.trace([(0, v1 + fr), (0, 7.9)])
+        helm.trace([(fa, 3.5), (110, 3.5), (135, 2.2), (160, 2.2)], sym=True, width=0.009)
+    helm.trace([(180, 1.2), (180, 7.9)])
+
+    bake_occlusion((body, arms, head))
     tris = {}
     for part, mb in (("Body", body), ("Arms", arms), ("Head", head)):
         ob, tris[part] = finish(mb, "SM_%s_%s" % (label, part), mats, arm, order, coll)
@@ -534,6 +593,22 @@ def build_avatar(sex, label, glow, x_offset):
 
 
 # -------------------------------------------------------------------- scene
+def export_rest(arm):
+    """exports/Avatar_<Name>: armature and meshes in the rest pose, at the origin."""
+    keep = arm.location.copy()
+    arm.location = (0, 0, 0)
+    for o in bpy.context.scene.objects:
+        o.select_set(o == arm or o.parent == arm)
+    bpy.context.view_layer.objects.active = arm
+    bpy.context.view_layer.update()
+    path = str(EXPORTS / arm.name.replace("SK_", "Avatar_"))
+    bpy.ops.export_scene.gltf(filepath=path + ".glb", use_selection=True, export_format="GLB", export_yup=True,
+                              export_animations=False, export_vertex_color="ACTIVE", export_all_vertex_colors=False)
+    bpy.ops.export_scene.fbx(filepath=path + ".fbx", use_selection=True, object_types={"ARMATURE", "MESH"},
+                             add_leaf_bones=False, bake_anim=False, mesh_smooth_type="EDGE")
+    arm.location = keep
+
+
 def main():
     if bpy.data.filepath != OUT:
         bpy.ops.wm.save_as_mainfile(filepath=OUT)
@@ -542,8 +617,8 @@ def main():
         for item in list(coll):
             coll.remove(item)
     scene = bpy.context.scene
-    build_avatar("M", "Male", material("M_Glow_Cyan", (0.05, 0.75, 1.0), rough=0.3, emit=9.0), -1.0)
-    build_avatar("F", "Female", material("M_Glow_Amber", (1.0, 0.42, 0.05), rough=0.3, emit=9.0), 1.0)
+    male = build_avatar("M", "Male", material("M_Glow_Cyan", (0.05, 0.75, 1.0), rough=0.3, emit=9.0), -1.0)
+    female = build_avatar("F", "Female", material("M_Glow_Amber", (1.0, 0.42, 0.05), rough=0.3, emit=9.0), 1.0)
 
     stage = bpy.data.collections.new("Stage")
     scene.collection.children.link(stage)
@@ -578,6 +653,8 @@ def main():
         if bg:
             bg.inputs["Color"].default_value = (0.01, 0.012, 0.02, 1.0)
     bpy.ops.wm.save_mainfile()
+    export_rest(male)
+    export_rest(female)
 
 
 main()

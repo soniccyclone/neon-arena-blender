@@ -25,22 +25,27 @@ The full conversation, prompts included, is in the game repo's
 
 ## Regenerating the game's models
 
-Requires Blender 5.1+. These three run headless and need no MCP server:
+Requires Blender 5.1+. All of these run headless and need no MCP server:
 
 ```sh
-blender -b --python scenes/arena.py -- --no-render   # map
+blender -b --python scenes/arena.py -- --no-render   # map (textures and baked vertex lighting)
 blender -b --python scenes/weapons.py                # weapon models
+blender -b --python scenes/avatars.py                # avatar meshes and rig; writes scenes/avatars.blend
 blender -b --python scenes/avatar_anims.py           # avatar animations (reads scenes/avatars.blend)
 ```
 
 They export straight into the game's `assets/` folder. The game project is found at
 `$NEON_ARENA_DIR` if set, otherwise at `../neon-arena` or `../godot/neon-arena`.
 
-`scenes/lighthouse.py` and `scenes/avatars.py` were written to be sent to an open Blender
-through the MCP server:
+The map and avatars follow the game's GameCube-era art style
+([docs/ART_STYLE.md](https://github.com/soniccyclone/neon-arena/blob/master/docs/ART_STYLE.md)):
+small generated textures (`scenes/arena_textures.py`), lighting baked into vertex colours
+(`scenes/arena_bake.py`), and characters of about 3,000 triangles.
+
+`scenes/lighthouse.py` was written to be sent to an open Blender through the MCP server:
 
 ```sh
-.venv/bin/python tools/call.py execute_blender_code '{"code":"@scenes/avatars.py"}'
+.venv/bin/python tools/call.py execute_blender_code '{"code":"@scenes/lighthouse.py"}'
 ```
 
 ## Setting up the MCP server

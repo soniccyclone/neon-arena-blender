@@ -5,15 +5,23 @@
 Writes scenes/arena.blend, exports/arena.glb, the Godot project's assets/maps/arena.glb
 and renders/arena_*.png. Long axis is X: team 0 (cyan) at -X, team 1 (amber) at +X.
 Gameplay geometry is mirrored in X. Ground is z = 1.0, sea z = 0, high ground z = 2.8.
+
+The primitives below are the collision geometry and are exported untouched as `-colonly` meshes. The
+drawn meshes are made from them at the end: textured (arena_textures.py) and with the light baked into
+vertex colours (arena_bake.py). Changing the look must not change the primitives.
 """
 import bpy, bmesh, math, os, random, shutil, sys
+import numpy as np
 from collections import deque
 from pathlib import Path
-from mathutils import Vector, Matrix
+from mathutils import Vector, Matrix, noise
 from mathutils.bvhtree import BVHTree
 from mathutils.geometry import delaunay_2d_cdt
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scenes"))
+import arena_bake as bake
+import arena_textures
 _cands = [ROOT.parent / "neon-arena", ROOT.parent / "godot/neon-arena"]
 # The neon-arena Godot project: $NEON_ARENA_DIR, else a checkout next to this repo.
 GODOT_MAPS = Path(os.environ.get("NEON_ARENA_DIR") or next((c for c in _cands if c.exists()), _cands[0])) / "assets/maps"
@@ -26,47 +34,91 @@ scene = bpy.context.scene
 
 
 # ------------------------------------------------------------------ materials
-def material(name, rgb, rough=0.8, emit=0.0):
+MATERIALS, IMAGES = {}, {}
+
+
+def material(name, tex, emit=0.0):
+    """Base colour texture only. Emission (constant colour) marks the materials that glow."""
+    if name in MATERIALS:
+        return MATERIALS[name]
+    px = TEXTURES[tex]
+    img = bpy.data.images.new("T_" + tex, px.shape[1], px.shape[0])
+    img.pixels.foreach_set(np.dstack([px, np.ones(px.shape[:2])]).astype(np.float32).ravel())
+    img.pack()
     m = bpy.data.materials.new(name)
     m.use_nodes = True
-    m.diffuse_color = (*rgb, 1.0)
-    bsdf = next(n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
-    bsdf.inputs["Base Color"].default_value = (*rgb, 1.0)
-    bsdf.inputs["Roughness"].default_value = rough
+    nt = m.node_tree
+    bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
+    node = nt.nodes.new("ShaderNodeTexImage")
+    node.image = img
+    nt.links.new(node.outputs["Color"], bsdf.inputs["Base Color"])
+    bsdf.inputs["Roughness"].default_value = 1.0
+    mean = px.reshape(-1, 3).mean(0) ** 2.2
+    m.diffuse_color = (*mean, 1.0)
     if emit:
-        bsdf.inputs["Emission Color"].default_value = (*rgb, 1.0)
+        bsdf.inputs["Emission Color"].default_value = (*mean, 1.0)
         bsdf.inputs["Emission Strength"].default_value = emit
+    MATERIALS[name], IMAGES[name] = m, node
     return m
 
 
-M = {k: material(*v) for k, v in {
-    # first block: same colours as scenes/lighthouse.py
-    "rock": ("M_Rock", (0.33, 0.31, 0.29)),
-    "rock_dark": ("M_RockDark", (0.20, 0.19, 0.19)),
-    "grass": ("M_Grass", (0.27, 0.48, 0.18)),
-    "sea": ("M_Sea", (0.05, 0.30, 0.45), 0.25),
-    "white": ("M_PaintWhite", (0.92, 0.90, 0.85)),
-    "red": ("M_PaintRed", (0.72, 0.08, 0.06)),
-    "stone": ("M_Stone", (0.55, 0.53, 0.50)),
-    "dark": ("M_Dark", (0.04, 0.04, 0.05)),
-    "metal": ("M_Metal", (0.10, 0.10, 0.11), 0.4),
-    "lamp": ("M_LampGlass", (1.0, 0.82, 0.35), 0.2, 3.0),
-    "roof": ("M_Roof", (0.45, 0.16, 0.10)),
-    # additions
-    "wood": ("M_Wood", (0.30, 0.17, 0.08)),
-    "wood_light": ("M_WoodLight", (0.52, 0.34, 0.16)),
-    "path": ("M_Path", (0.42, 0.36, 0.27)),
-    "blue": ("M_PaintBlue", (0.09, 0.22, 0.36)),
-    "cyan": ("M_TeamCyan", (0.02, 0.75, 0.90), 0.5, 1.0),
-    "amber": ("M_TeamAmber", (1.0, 0.42, 0.02), 0.5, 1.0),
+class Look:
+    """Material + metres per texture repeat + how UVs are laid out + a tint multiplied into the vertex colour."""
+    def __init__(self, name, tex, metres=3.0, uv=("plane",), tint=(1, 1, 1), emit=0.0):
+        self.mat, self.metres, self.uv, self.tint, self.emit = material(name, tex, emit), metres, uv, tint, emit
+
+    def with_uv(self, uv):
+        out = Look.__new__(Look)
+        out.__dict__.update(self.__dict__, uv=uv)
+        return out
+
+
+# 128 px covers 3 m and 64 px covers 1.5 m, about 43 texels per metre everywhere.
+TEXTURES = arena_textures.build()
+DARK_WOOD = (0.50, 0.44, 0.42)
+M = {k: Look(*v) for k, v in {
+    "rock": ("M_Rock", "Rock", 3.0, ("box",)),
+    "rock_dark": ("M_Rock", "Rock", 3.0, ("box",), (0.66, 0.66, 0.72)),
+    "grass": ("M_Grass", "Grass"),
+    "path": ("M_Path", "Path"),
+    "paving": ("M_Paving", "Paving"),
+    "sea": ("M_Sea", "Water", 8.0),
+    "stone": ("M_Stone", "StoneWall"),
+    "stone_dark": ("M_Stone", "StoneWall", 3.0, ("plane",), (0.78, 0.76, 0.80)),
+    "plaster": ("M_Plaster", "Plaster"),
+    "stripes": ("M_LighthouseStripes", "Stripes"),
+    "white": ("M_PaintWhite", "BoardsWhite", 1.5, ("grain",)),
+    "red": ("M_PaintRed", "BoardsRed", 1.5, ("grain",)),
+    "blue": ("M_PaintBlue", "BoardsBlue", 1.5),
+    "wood": ("M_Wood", "Wood", 3.0, ("grain",), DARK_WOOD),
+    "floor": ("M_Wood", "Wood", 3.0, ("plane",), (0.80, 0.74, 0.70)),
+    "wood_light": ("M_Wood", "Wood", 3.0, ("grain",)),
+    "roof": ("M_Roof", "RoofTile"),
+    "shingle": ("M_RoofShingle", "RoofShingle"),
+    "crate": ("M_Crate", "Crate", 1.5, ("fit",)),
+    "container_red": ("M_ContainerRed", "ContainerRed", 1.5, ("vfit",)),
+    "container_blue": ("M_ContainerBlue", "ContainerBlue", 1.5, ("vfit",)),
+    "barrel_red": ("M_BarrelRed", "BarrelRed", 1.5),
+    "barrel_blue": ("M_BarrelBlue", "BarrelBlue", 1.5),
+    "barrel_wood": ("M_BarrelWood", "BarrelWood", 1.5),
+    "metal": ("M_Metal", "Metal", 1.5),
+    "dark": ("M_Metal", "Metal", 1.5, ("plane",), (0.25, 0.25, 0.30)),
+    "window": ("M_Window", "Window", 1.5, ("fit",)),
+    "lamp": ("M_LampGlass", "Lamp", 1.5, ("fit",), (1, 1, 1), 3.0),
+    "cyan": ("M_TeamCyan", "TeamCyan", 1.5, ("fit",), (1, 1, 1), 1.0),
+    "amber": ("M_TeamAmber", "TeamAmber", 1.5, ("fit",), (1, 1, 1), 1.0),
 }.items()}
+
+
+def look(mat):
+    return M[mat] if isinstance(mat, str) else mat
 
 
 # ------------------------------------------------------------------ geometry accumulator
 class Group:
     """One exported object: many primitives merged."""
     def __init__(self):
-        self.verts, self.faces, self.mats = [], [], []
+        self.verts, self.faces, self.mats = [], [], []  # mats: one Look per face
 
     def add(self, verts, faces, mats):
         n = len(self.verts)
@@ -101,7 +153,7 @@ def solid(group, mat, pts_bottom, pts_top, cap_bottom=True):
     for i in range(n):
         j = (i + 1) % n
         bm.faces.new((b[i], b[j], t[j], t[i]))
-    G(group).add_bm(bm, M[mat])
+    G(group).add_bm(bm, look(mat))
 
 
 def box(group, mat, x0, x1, y0, y1, z0, z1):
@@ -121,7 +173,12 @@ def cbox(group, mat, cx, cy, z, sx, sy, sz, rot=0.0):
 def frustum(group, mat, cx, cy, z, r1, r2, h, segs=10, cap_bottom=True):
     ring = lambda r, zz: [(cx + r * math.cos(i * math.tau / segs), cy + r * math.sin(i * math.tau / segs), zz)
                           for i in range(segs)]
-    solid(group, mat, ring(r1, z), ring(r2, z + h), cap_bottom)
+    # wrap the texture around: whole repeats, V in metres (or once over the height for "vfit")
+    lk = look(mat)
+    if lk.uv[0] == "plane":
+        reps = max(1, round(math.tau * max(r1, r2) / lk.metres))
+        lk = lk.with_uv(("cyl", cx, cy, reps, z, lk.metres))
+    solid(group, lk, ring(r1, z), ring(r2, z + h), cap_bottom)
 
 
 def rock(group, mat, x, y, z, rx, ry, rz, key, subdiv=1, jitter=0.22, mirror=1):
@@ -158,11 +215,9 @@ def cover(x, y):
     COVER.append((x, y))
 
 
-def crate(x, y, z=GZ, size=1.1, rot=0.0, mat="wood_light", height=None):
+def crate(x, y, z=GZ, size=1.1, rot=0.0, mat="crate", height=None):
     height = height or max(size, LOW)
     cbox("Props-col", mat, x, y, z, size, size, height, rot)
-    for h in (0.04, height - 0.14):  # banding
-        cbox("Decor", "wood", x, y, z + h, size + 0.04, size + 0.04, 0.10, rot)
 
 
 def crate_stack(x, y, s=1):
@@ -176,9 +231,8 @@ def crate_stack(x, y, s=1):
 
 def barrels(x, y, s=1):
     for i, (dx, dy) in enumerate([(0, 0), (0.0, 0.85), (0.8 * s, 0.4)]):
-        frustum("Props-col", ("red", "blue", "wood")[i], x + dx, y + dy, GZ, 0.44, 0.44, LOW, 8)
-        for h in (0.22, 1.06):
-            frustum("Decor", "metal", x + dx, y + dy, GZ + h, 0.47, 0.47, 0.07, 8)
+        lk = M[("barrel_red", "barrel_blue", "barrel_wood")[i]]
+        frustum("Props-col", lk.with_uv(("cyl", x + dx, y + dy, 2, GZ, LOW)), x + dx, y + dy, GZ, 0.44, 0.44, LOW, 8)
     cover(x - 1.05 * s, y + 0.4)
 
 
@@ -188,11 +242,6 @@ def container(x, y, along_x, mat, s=1, z=GZ, points=True):
     if z == GZ:
         a, b = sx / 2 - 0.05, sy / 2 - 0.05
         SEALED.append([(x - a, y - b), (x + a, y - b), (x + a, y + b), (x - a, y + b)])
-    for i in range(-2, 3):  # ribs
-        if along_x:
-            box("Decor", mat, x + i - 0.12, x + i + 0.12, y - sy / 2 - 0.06, y + sy / 2 + 0.06, z + 0.15, z + 2.35)
-        else:
-            box("Decor", mat, x - sx / 2 - 0.06, x + sx / 2 + 0.06, y + i - 0.12, y + i + 0.12, z + 0.15, z + 2.35)
     if points:
         if along_x:
             cover(x - s * (sx / 2 + 0.7), y)
@@ -211,7 +260,7 @@ def low_wall(x0, y0, x1, y1, z=GZ, h=LOW + 0.06, t=0.55, pts=1, side=1):
     r = random.Random("wall-%.1f-%.1f" % (abs(x0), y0))
     for i in range(n):
         c = a + d * ((i + 0.5) / n)
-        cbox("Walls-col", "stone" if i % 2 else "rock", c.x, c.y, z, d.length / n, t, h + r.uniform(-0.06, 0.08), ang)
+        cbox("Walls-col", "stone" if i % 2 else "stone_dark", c.x, c.y, z, d.length / n, t, h + r.uniform(-0.06, 0.08), ang)
     nrm = Vector((-d.y, d.x)).normalized()
     if nrm.x * side > 0 or (abs(nrm.x) < 1e-6 and nrm.y * side > 0):
         nrm = -nrm  # default: the side facing own spawn (-X for side=+1) / -Y
@@ -296,10 +345,10 @@ def cottage(s, cx=22.0, cy=-9.5, w=9.0, d=7.0):
     FOOT.append((x0, x1, y0, y1))
     door = lambda c: (c, DOOR_W, 0.0, DOOR_H)
     win = lambda c: (c, 1.5, SILL, 2.25)
-    wall_run("white", "x", y1, x0 - 0.175, x1 + 0.175, [win(x - 2.3), win(x + 2.3)])
-    wall_run("white", "x", y0, x0 - 0.175, x1 + 0.175, [door(x - s * 1.5), win(x + s * 2.3)])
-    wall_run("white", "y", x0, y0 + 0.175, y1 - 0.175, [door(cy + 0.6)])
-    wall_run("white", "y", x1, y0 + 0.175, y1 - 0.175, [door(cy - 0.6)])
+    wall_run("plaster", "x", y1, x0 - 0.175, x1 + 0.175, [win(x - 2.3), win(x + 2.3)])
+    wall_run("plaster", "x", y0, x0 - 0.175, x1 + 0.175, [door(x - s * 1.5), win(x + s * 2.3)])
+    wall_run("plaster", "y", x0, y0 + 0.175, y1 - 0.175, [door(cy + 0.6)])
+    wall_run("plaster", "y", x1, y0 + 0.175, y1 - 0.175, [door(cy - 0.6)])
     box("Roofs", "wood", x0, x1, y0, y1, GZ + 3.0, GZ + 3.15)  # ceiling, 3 m interior
     gable_roof(x, cy, GZ + 3.15, w, d, 2.0, "roof")
     box("Roofs", "stone", x + s * 2.6, x + s * 3.3, cy + 0.4, cy + 1.1, GZ + 3.6, GZ + 5.6)
@@ -319,7 +368,7 @@ def boat_shed(s, cx=21.0, cy=-27.0, w=9.0, d=7.0):
     for xx in (x0 + 0.175, x1 - 0.175):  # both ends open: 3.6 m doorway
         wall_run("blue", "y", xx, y0 + 0.175, y1 - 0.175, [(cy, 3.6, 0.0, 2.7)])
     box("Roofs", "wood", x0, x1, y0, y1, GZ + 3.0, GZ + 3.15)
-    gable_roof(x, cy, GZ + 3.15, w, d, 1.5, "wood")
+    gable_roof(x, cy, GZ + 3.15, w, d, 1.5, "shingle")
     crate(x - s * 0.5, cy - 2.4)
     crate(x + s * 0.65, cy - 2.45, size=1.0, rot=0.2)
     cover(x, cy - 1.2)
@@ -380,15 +429,15 @@ def ground_material(x, y):
     ax = abs(x)
     for x0, x1, y0, y1 in FOOT:
         if x0 < x < x1 and y0 < y < y1:
-            return "wood"
+            return "floor"
     if y < -20 and ax < 40:
-        return "stone"                                   # quay
+        return "paving"                                  # quay
     if -5.5 < y < 1.5 and ax < 40 or (ax < 9 and -14 < y < 1):
         return "path"                                    # village street and plaza
     if 34.5 < ax < 37 or (ax < 3 and y < -10):
         return "path"
     if ax > 39 and abs(y) < 24:
-        return "stone" if 44 < ax < 46 else "path"      # spawn yard with a paved strip
+        return "paving" if 44 < ax < 46 else "path"      # spawn yard with a paved strip
     return "grass"
 
 
@@ -461,7 +510,7 @@ def build_ground():
         q0 = (p0[0] + d[0] * ln, p0[1] + d[1] * ln)
         base = [(*p0, GZ - 0.3), (*p1, GZ - 0.3), (*q1, GZ - 0.3), (*q0, GZ - 0.3)]
         top = [(*p0, HZ), (*p1, HZ), (*q1, GZ), (*q0, GZ)]
-        solid("Ramps-col", "path" if i == len(RAMPS) - 1 else "stone", base, top)
+        solid("Ramps-col", "path" if i == len(RAMPS) - 1 else "paving", base, top)
         # side posts (decor)
         for p in (p0, p1):
             for k in (0.15, 0.5, 0.85):
@@ -498,7 +547,8 @@ def rock_skirt(poly, z_top, z_bot, out, step, key):
             tris = [(a, b, c), (a, c, d)] if r.random() < 0.5 else [(a, b, d), (b, c, d)]
             for t in tris:
                 faces.append(t)
-                mats.append(M["rock_dark" if r.random() < 0.3 else "rock"])
+                r.random()  # keeps the sequence, and so the shape, of earlier versions
+                mats.append(M["rock"])
     G("Cliffs-col" if key in PLATFORMS else "IslandSides").add(verts, faces, mats)
 
 
@@ -514,7 +564,7 @@ def lighthouse():
     base = z
     for i in range(bands):
         ra, rb = R0 + (R1 - R0) * i / bands, R0 + (R1 - R0) * (i + 1) / bands
-        frustum("Lighthouse-col", "red" if i % 2 else "white", LX, LY, z + i * H / bands, ra, rb, H / bands, 10, False)
+        frustum("Lighthouse-col", M["stripes"].with_uv(("cyl", LX, LY, 5, base, 2 * H / bands)), LX, LY, z + i * H / bands, ra, rb, H / bands, 10, False)
     z += H
     frustum("Landmark", "stone", LX, LY, z, R1, 2.6, 0.8)
     z += 0.8
@@ -530,16 +580,16 @@ def lighthouse():
         m = (a + b) / 2
         cbox("Landmark", "metal", LX + math.cos(m) * 2.43, LY + math.sin(m) * 2.43, z + 1.05,
              0.14, 1.6, 0.12, m)
-    frustum("Landmark", "white", LX, LY, z, 1.5, 1.5, 0.55, 8)
+    frustum("Landmark", "plaster", LX, LY, z, 1.5, 1.5, 0.55, 8)
     z += 0.55
     frustum("Landmark", "lamp", LX, LY, z, 1.32, 1.32, 2.2, 8)
     for i in range(8):
         a = i * math.tau / 8
         frustum("Landmark", "metal", LX + math.cos(a) * 1.35, LY + math.sin(a) * 1.35, z, 0.08, 0.08, 2.2, 4)
     z += 2.2
-    frustum("Landmark", "red", LX, LY, z, 1.85, 1.85, 0.22, 8)
+    frustum("Landmark", "roof", LX, LY, z, 1.85, 1.85, 0.22, 8)
     z += 0.22
-    frustum("Landmark", "red", LX, LY, z, 1.8, 0.16, 1.65, 8)
+    frustum("Landmark", "roof", LX, LY, z, 1.8, 0.16, 1.65, 8)
     z += 1.65
     rock("Landmark", "metal", LX, LY, z + 0.15, 0.28, 0.28, 0.28, "finial", jitter=0.0)
 
@@ -548,21 +598,21 @@ def lighthouse():
         cbox("Landmark", mat, LX + math.cos(ang) * r * 0.955, LY + math.sin(ang) * r * 0.955, zz, depth, w, h, ang)
 
     south = math.radians(-90 + 0)
-    on_tower("dark", 1.4, 2.4, base, south, 0.35)
+    on_tower("wood", 1.4, 2.4, base, south, 0.35)
     for k, (h, a) in enumerate([(5.0, -54), (9.0, -126), (13.0, -90), (6.0, 90), (11.0, 54)]):
-        on_tower("dark", 0.65, 1.05, base + h, math.radians(a), 0.25)
+        on_tower("window", 0.65, 1.05, base + h, math.radians(a), 0.25)
     return top
 
 
 # ------------------------------------------------------------------ spawn compounds
 def spawn_wall_piece(s, x, y0, y1, h=3.6, t=0.8):
     box("Walls-col", "stone", s * x - t / 2, s * x + t / 2, y0, y1, GZ - 0.2, GZ + h)
-    box("Decor", "rock", s * x - t / 2 - 0.05, s * x + t / 2 + 0.05, y0 - 0.02, y1 + 0.02, GZ - 0.2, GZ + 0.55)
+    box("Decor", "stone_dark", s * x - t / 2 - 0.05, s * x + t / 2 + 0.05, y0 - 0.02, y1 + 0.02, GZ - 0.2, GZ + 0.55)
     n = int((y1 - y0) // 1.6)
     for i in range(n):  # crenels
         if i % 2 == 0:
             yy = y0 + (i + 0.5) * (y1 - y0) / n
-            box("Decor", "rock", s * x - t / 2 - 0.08, s * x + t / 2 + 0.08, yy - 0.55, yy + 0.55, GZ + h, GZ + h + 0.45)
+            box("Decor", "stone_dark", s * x - t / 2 - 0.08, s * x + t / 2 + 0.08, yy - 0.55, yy + 0.55, GZ + h, GZ + h + 0.45)
 
 
 def spawn_compound(s):
@@ -583,7 +633,7 @@ def spawn_compound(s):
     # cottage-style guard house against the back, solid
     a, b = sorted((s * 49.55, s * 52.55))
     SEALED.append([(a, -3.45), (b, -3.45), (b, 3.45), (a, 3.45)])
-    box("Buildings-col", "white", s * 49.5, s * 52.6, -3.5, 3.5, GZ - 0.2, GZ + 3.0)
+    box("Buildings-col", "plaster", s * 49.5, s * 52.6, -3.5, 3.5, GZ - 0.2, GZ + 3.0)
     gable_roof(s * 51.05, 0, GZ + 3.0, 3.1, 7.0, 1.6, "roof", 0.3)
     for yy in (-1.8, 1.8):
         box("Decor", team, s * 49.44, s * 49.5, yy - 0.5, yy + 0.5, GZ + 1.1, GZ + 2.2)
@@ -606,8 +656,8 @@ def half(s):
     boat(s * 29.0, -31.5, math.pi / 2 - s * (math.pi / 2 - 0.15))
     cover(s * 29.0, -29.6)
     cover(s * 26.0, -33.4)
-    container(s * 11.5, -23.0, False, "red" if s < 0 else "blue", s)
-    container(s * 10.0, -32.0, True, "blue" if s < 0 else "red", s)
+    container(s * 11.5, -23.0, False, "container_red" if s < 0 else "container_blue", s)
+    container(s * 10.0, -32.0, True, "container_blue" if s < 0 else "container_red", s)
     barrels(s * 17.0, -20.2, s)
     crate(s * 5.0, -19.0)
     crate(s * 5.0, -20.2)
@@ -667,8 +717,8 @@ def centre():
     for p in ((-2.3, -12.0), (2.3, -12.0), (0, -9.8), (0, -14.2)):
         cover(*p)
     # harbour centre: cargo stack
-    container(0.0, -27.5, True, "wood_light", 1, points=False)
-    container(0.0, -27.5, False, "red", 1, z=GZ + 2.5, points=False)
+    container(0.0, -27.5, True, "container_blue", 1, points=False)
+    container(0.0, -27.5, False, "container_red", 1, z=GZ + 2.5, points=False)
     crate(-3.4, -26.9)
     crate(3.4, -28.1)
     for p in ((-4.6, -26.9), (4.6, -28.1), (0, -25.7), (0, -29.3)):
@@ -758,13 +808,13 @@ def shoreline():
 
 
 def sea():
+    """Flat and coarse: the game draws its own animated sea and hides this one."""
     bm = bmesh.new()
-    bmesh.ops.create_grid(bm, x_segments=44, y_segments=44, size=260)
-    r = random.Random("sea")
-    for v in bm.verts:
-        v.co.z = r.uniform(-0.18, 0.18)
-    bmesh.ops.triangulate(bm, faces=bm.faces[:])
+    bmesh.ops.create_grid(bm, x_segments=8, y_segments=8, size=260)
     G("Sea").add_bm(bm, M["sea"], recalc=False)
+
+
+TUFTS = []  # (root, half width vector, tip)
 
 
 def grass_tufts():
@@ -779,8 +829,10 @@ def grass_tufts():
                list(PLATFORMS.values()) + [ramp_poly(q) for q in RAMPS]):
             continue
         for k in range(3):
-            frustum("Decor", "grass", x + r.uniform(-0.25, 0.25), y + r.uniform(-0.25, 0.25), GZ - 0.05,
-                    0.09, 0.01, r.uniform(0.18, 0.34), 3, False)
+            p = Vector((x + r.uniform(-0.25, 0.25), y + r.uniform(-0.25, 0.25), GZ - 0.05))
+            a = r.uniform(0, math.tau)
+            TUFTS.append((p, Vector((math.cos(a), math.sin(a), 0)) * 0.07,
+                          p + Vector((r.uniform(-0.1, 0.1), r.uniform(-0.1, 0.1), r.uniform(0.25, 0.42)))))
         placed += 1
 
 
@@ -798,15 +850,16 @@ grass_tufts()
 
 coll = bpy.data.collections.new("Arena")
 scene.collection.children.link(coll)
-for name, g in GROUPS.items():
-    me = bpy.data.meshes.new(name)
+
+
+def body_mesh(name, g):
+    me = bpy.data.meshes.new(name.removesuffix("-col") + "_body")
     me.from_pydata(g.verts, [], g.faces)
-    used = list(dict.fromkeys(g.mats))
-    for m in used:
-        me.materials.append(m)
-    me.polygons.foreach_set("material_index", [used.index(m) for m in g.mats])
     me.update()
-    coll.objects.link(bpy.data.objects.new(name, me))
+    return me
+
+
+BODIES = {name: body_mesh(name, g) for name, g in GROUPS.items()}  # exactly the primitives
 
 
 # ------------------------------------------------------------------ empties
@@ -938,17 +991,154 @@ def sight_check(nodes, seen, step):
             print(sorted((round(p.x), round(p.y), round(p.z, 1)) for p in seers))
 
 
+# ------------------------------------------------------------------ drawn meshes
+# longest edge, shortest edge worth splitting to, light error that triggers a split, smoothing angle
+DETAIL = {
+    "Ground": (3.2, 0.75, 0.10, 30), "Ramps": (2.5, 0.8, 0.10, 30), "Cliffs": (3.0, 0.8, 0.12, 80),
+    "Walls": (3.4, 1.0, 0.14, 30), "Buildings": (2.6, 0.7, 0.11, 30), "Lighthouse": (3.6, 0.9, 0.12, 60),
+    "Props": (2.6, 0.7, 0.12, 60), "Rocks": (2.5, 0.7, 0.14, 80), "Boats": (2.6, 0.7, 0.14, 40),
+    "Roofs": (3.2, 0.9, 0.12, 30), "Decor": (6.0, 1.4, 0.24, 50), "Landmark": (3.0, 0.8, 0.2, 60),
+    "IslandSides": (4.5, 1.6, 0.16, 80), "Scenery": (14.0, 1.6, 0.18, 80), "Sea": (99.0, 99.0, 9.0, 30),
+}
+
+
+def ground_look(p, lk):
+    """Borders between grass and path wander; paving keeps its straight edges. With p = None: is lk fixed?"""
+    if p is None:
+        return lk is M["floor"]
+    q = Vector((p.x * 0.4, p.y * 0.4, 0.0))
+    x = p.x + 0.9 * noise.noise(q)
+    y = p.y + 0.9 * noise.noise(q + Vector((31.0, 17.0, 5.0)))
+    if p.z > GZ + 0.5:
+        if p.y < 19:
+            return M["path" if math.hypot(x, y - 9) < 6.5 else "grass"]
+        return M["path" if 26 < y < 30 else "grass"]
+    here = ground_material(p.x, p.y)
+    warped = ground_material(x, y)
+    return M[here if here == "paving" or warped in ("paving", "floor") else warped]
+
+
+def triangles_of(name):
+    me = BODIES[name]
+    me.calc_loop_triangles()
+    return [(tuple(t.vertices), t.polygon_index) for t in me.loop_triangles]
+
+
+def add_visual(name, light):
+    g = GROUPS[name]
+    short = name.removesuffix("-col")
+    longest, shortest, tol, smooth = DETAIL[short]
+    tris = triangles_of(name)
+    mesh = bake.Mesh(g.verts, [t for t, _ in tris], [g.mats[p] for _, p in tris], smooth)
+    poly = [p for _, p in tris]
+    coarse = len(mesh.t)
+    if short == "Ground":
+        n0 = len(mesh.plane)
+        mesh.cut_materials(ground_look)
+        poly += [None] * (len(mesh.plane) - n0)
+    if short != "Sea":
+        # nothing below the waterline is drawn; hidden faces go first to save work, then hidden parts of faces
+        mesh.drop_hidden(light, -0.35)
+        mesh.refine(light, longest, shortest, tol)
+        mesh.drop_hidden(light, -0.35)
+        col = mesh.bake(light)
+    else:
+        col = np.ones((len(mesh.t), 3, 3))
+
+    extent = {}
+
+    def info(f):
+        """UV box and centre of the primitive face that triangle f belongs to."""
+        i = poly[f]
+        if i is None:
+            return ((0, 0), (1, 1)), Vector((0, 0, 0))
+        if i not in extent:
+            pts = [Vector(g.verts[k]) for k in g.faces[i]]
+            u, v = bake.frame(mesh.plane[f])
+            us, vs = [p.dot(u) for p in pts], [p.dot(v) for p in pts]
+            extent[i] = ((min(us), min(vs)), (max(us), max(vs))), sum(pts, Vector((0, 0, 0))) / len(pts)
+        return extent[i]
+
+    verts, faces, normals, uvs, looks = list(mesh.v), [], [], [], []
+    for k, (tri, cn, f) in enumerate(mesh.t):
+        lk = mesh.spec[f]
+        ext, centre = info(f)
+        faces.append(tri)
+        normals += cn
+        looks.append(lk.mat)
+        uvs += [bake.uv_of(mesh.v[a], mesh.plane[f], lk, ext, centre) for a in tri]
+        if lk.emit:
+            col[k] = 1.0
+            continue
+        col[k] *= lk.tint
+        if lk.mat.name in ("M_Grass", "M_Path", "M_Rock", "M_Paving"):  # broad tone changes hide the tiling
+            for j, a in enumerate(tri):
+                col[k, j] *= 0.93 + 0.14 * noise.noise(mesh.v[a] * 0.16)
+    if short == "Ground":  # grass tufts share the ground's grass surface: no extra draw call
+        extra = []
+        for root, half, tip in TUFTS:
+            base = np.minimum(light.sample(root + bake.UP * 0.12, bake.UP, bake.UP, light.fine[0])[0], 1.0)
+            for h in (half, -half):
+                n = len(verts)
+                verts += [root - h, root + h, tip]
+                faces.append((n, n + 1, n + 2))
+                normals += [bake.UP] * 3
+                looks.append(M["grass"].mat)
+                uvs += [(root.x, root.y), (root.x + 0.05, root.y), (root.x + 0.03, root.y + 0.1)]
+                extra.append([base * 0.62, base * 0.62, np.minimum(base * 1.1, 1.0)])
+        col = np.concatenate([col, np.array(extra)])
+
+    used = sorted({i for f in faces for i in f})
+    new = {i: k for k, i in enumerate(used)}
+    me = bpy.data.meshes.new(short)
+    me.from_pydata([verts[i] for i in used], [], [[new[i] for i in f] for f in faces])
+    slots = list(dict.fromkeys(looks))
+    for m in slots:
+        me.materials.append(m)
+    me.polygons.foreach_set("material_index", [slots.index(m) for m in looks])
+    me.polygons.foreach_set("use_smooth", [True] * len(faces))
+    me.uv_layers.new(name="UVMap").data.foreach_set("uv", np.array(uvs, np.float32).ravel())
+    attr = me.color_attributes.new("Light", "BYTE_COLOR", "CORNER")
+    attr.data.foreach_set("color", np.concatenate([col, np.ones((*col.shape[:2], 1))], 2).astype(np.float32).ravel())
+    me.color_attributes.active_color = attr
+    me.color_attributes.render_color_index = 0
+    me.normals_split_custom_set([tuple(n) for n in normals])
+    ob = bpy.data.objects.new(short, me)
+    coll.objects.link(ob)
+    print("  %-12s %6d -> %6d tris, %d materials" % (short, coarse, len(faces), len(slots)))
+    return ob
+
+
+def add_body(name, parent=None):
+    """Collision only, straight from the primitives. Under a drawn mesh it becomes <Mesh>/<body> in Godot."""
+    short = name.removesuffix("-col").removesuffix("-colonly")
+    # The game's map test looks the rocks up as Rocks/StaticBody3D, the name Godot's "-col" suffix gave it.
+    label = name if parent is None else "StaticBody3D-colonly" if short == "Rocks" else short + "Body-colonly"
+    ob = bpy.data.objects.new(label, BODIES[name])
+    ob.parent = parent
+    coll.objects.link(ob)
+
+
 nodes, seen, step = walk_check()
 sight_check(nodes, seen, step)
 for e in errors:
     print("ERROR", e)
-tris = sum(len(p.vertices) - 2 for o in coll.objects if o.type == "MESH" for p in o.data.polygons)
-vis = sum(len(p.vertices) - 2 for o in coll.objects if o.type == "MESH" and not o.name.endswith("-colonly")
-          for p in o.data.polygons)
-print("triangles total %d, visual %d; spawns %d/%d cover %d" % (tris, vis, len(SPAWNS[0]), len(SPAWNS[1]), len(covers)))
-for o in coll.objects:
-    if o.type == "MESH":
-        print("  %-20s %6d tris" % (o.name, sum(len(p.vertices) - 2 for p in o.data.polygons)))
+print("spawns %d/%d cover %d" % (len(SPAWNS[0]), len(SPAWNS[1]), len(covers)))
+
+occ_v, occ_t = [], []
+for name, g in GROUPS.items():
+    if not name.endswith("-colonly") and name != "Sea":
+        occ_t += [[i + len(occ_v) for i in t] for t, _ in triangles_of(name)]
+        occ_v += [tuple(v) for v in g.verts]
+light = bake.Light(occ_v, occ_t)
+for name in GROUPS:
+    if name.endswith("-colonly"):
+        add_body(name)
+    else:
+        ob = add_visual(name, light)
+        if name.endswith("-col"):
+            add_body(name, ob)
+print("drawn triangles:", sum(len(o.data.polygons) for o in coll.objects if o.type == "MESH" and not o.name.endswith("-colonly")))
 
 
 # ------------------------------------------------------------------ export, save, render
@@ -956,7 +1146,8 @@ for o in coll.objects:
 GODOT_MAPS.mkdir(parents=True, exist_ok=True)
 glb = ROOT / "exports/arena.glb"
 bpy.ops.export_scene.gltf(filepath=str(glb), export_format="GLB", export_yup=True, export_cameras=False,
-                          export_lights=False, export_apply=True, export_animations=False, use_selection=False)
+                          export_lights=False, export_apply=True, export_animations=False, use_selection=False,
+                          export_vertex_color="ACTIVE", export_all_vertex_colors=False, export_image_format="AUTO")
 shutil.copy(glb, GODOT_MAPS / "arena.glb")
 
 for o in coll.objects:
@@ -964,17 +1155,27 @@ for o in coll.objects:
         o.hide_render = True
         o.hide_set(True)
 
-sun_d = bpy.data.lights.new("Sun", "SUN")
-sun_d.energy, sun_d.color, sun_d.angle = 3.2, (1.0, 0.93, 0.82), math.radians(1.0)
-sun = bpy.data.objects.new("Sun", sun_d)
-sun.rotation_euler = (math.radians(48), 0, math.radians(32))
-scene.collection.objects.link(sun)
+# Preview like the game draws it: unlit, texture x vertex colour.
+for name, m in MATERIALS.items():
+    nt = m.node_tree
+    vc, mul, em = (nt.nodes.new(t) for t in ("ShaderNodeVertexColor", "ShaderNodeVectorMath", "ShaderNodeEmission"))
+    vc.layer_name, mul.operation = "Light", "MULTIPLY"
+    nt.links.new(IMAGES[name].outputs["Color"], mul.inputs[0])
+    nt.links.new(vc.outputs["Color"], mul.inputs[1])
+    nt.links.new(mul.outputs[0], em.inputs["Color"])
+    nt.links.new(em.outputs[0], next(n for n in nt.nodes if n.type == "OUTPUT_MATERIAL").inputs["Surface"])
+    m.use_backface_culling = True
 world = bpy.data.worlds.new("World")
 scene.world = world
 world.use_nodes = True
-bg = next(n for n in world.node_tree.nodes if n.type == "BACKGROUND")
-bg.inputs["Color"].default_value = (0.45, 0.68, 0.90, 1.0)
-bg.inputs["Strength"].default_value = 0.75
+wt = world.node_tree
+geo, sep, grad = (wt.nodes.new(t) for t in ("ShaderNodeTexCoord", "ShaderNodeSeparateXYZ", "ShaderNodeValToRGB"))
+wt.links.new(geo.outputs["Generated"], sep.inputs[0])
+wt.links.new(sep.outputs["Z"], grad.inputs[0])
+grad.color_ramp.elements[0].color = (0.79, 0.37, 0.22, 1)
+grad.color_ramp.elements[1].color = (0.03, 0.07, 0.22, 1)
+grad.color_ramp.elements[1].position = 0.6
+wt.links.new(grad.outputs[0], next(n for n in wt.nodes if n.type == "BACKGROUND").inputs["Color"])
 cam_d = bpy.data.cameras.new("Camera")
 cam = bpy.data.objects.new("Camera", cam_d)
 scene.collection.objects.link(cam)
