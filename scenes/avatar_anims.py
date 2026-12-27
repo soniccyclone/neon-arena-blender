@@ -384,6 +384,9 @@ CROUCH = add(RIFLE, pel=(0, 0.08, -0.60), pelr=(4, 0, 0), spn=(22, 0, 0), look=(
 CROUCH.update(fl=(0.15, -0.36, 0, 8, 0, 0), fr=(-0.16, 0.16, 0, -24, 38, 36), kl=(0.18, -1, 0.2), kr=(-0.5, -1, -0.1))
 
 
+SLIDE_LEAN = 14.0  # degrees; `AvatarVisual.SLIDE_LEAN` in the game levels the gun by the same angle
+
+
 def crouch_idle(f, n):
     u = f / n
     return add(breathe(CROUCH, u), pel=(0, 0, -0.004 * math.sin(2 * math.pi * u)))
@@ -400,6 +403,18 @@ def crouch_walk(f, n):
         y, cl, pit, bend = spline([(k[0], k[1:]) for k in CROUCH_FOOT], u + off, 1.0)
         p[key] = (x, y, cl, yaw, pit, bend)
     p["kl"], p["kr"] = (0.3, -1, 0.1), (-0.35, -1, 0.1)
+    return p
+
+
+def slide(f, n):
+    """Crouch slide: sitting back on the folded right leg, left leg out in front. In game the upper
+    body comes from the hold clips, so the backward lean must be in the pelvis."""
+    s = math.sin(2 * math.pi * f / n)
+    p = add(RIFLE, pel=(0, -0.02, -0.655 + 0.004 * s), pelr=(-SLIDE_LEAN, 0, 0), spn=(6, 0, 0), look=(2, 0, 0),
+            w=(0, 0, 0.004 * s, 0, 0.5 * s, 0))
+    p["fl"] = (0.13, -0.80, 0.02 + 0.004 * s, 6, -34, 0)
+    p["fr"] = (-0.17, 0.22, 0.0, -30, 62, 34)
+    p["kl"], p["kr"] = (0.25, -0.4, 1), (-0.55, -1, -0.15)
     return p
 
 
@@ -520,6 +535,7 @@ ANIMS = {
     "crouch_idle": (crouch_idle, 60, True, False, "smg"),
     "crouch_walk": (crouch_walk, 28, True, False, "smg"),
     "jump": (jump, 20, True, False, "smg"),
+    "slide": (slide, 20, True, False, "smg"),
     "hold_rifle": (hold(RIFLE), 60, True, True, "smg"),
     "hold_pistol": (hold(PISTOL), 60, True, True, "pistol"),
     "hold_melee": (hold(KATANA), 60, True, True, "katana"),
