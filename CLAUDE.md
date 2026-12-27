@@ -1,0 +1,65 @@
+# CLAUDE.md
+
+## Where things are
+
+- This folder is the workspace: the Blender MCP setup plus the scripts that
+  generate the game's models. It is the `neon-arena-blender` repo on GitHub;
+  the local folder is still called `blender-mcp`.
+- The Godot game is a separate repo at `../godot/neon-arena` (or
+  `$NEON_ARENA_DIR`). Most ticket work happens there, not in this folder.
+- Paths below such as `docs/BRIEF.md` are relative to the game repo.
+- Blender scripts, `.blend` files and exports are committed here. Game code,
+  tests, docs and the ledger are committed in the game repo.
+
+## How to work
+
+- Do ticket-sized work with subagents, not inline. The main session writes the
+  brief, reviews the result, re-runs the tests itself, and commits.
+- Use Opus for design-heavy or risky work (gameplay systems, bot AI, animation,
+  integration) and Sonnet for routine work (menus, audio, map edits, docs).
+- For anything spanning several areas, split it into stages with clear file
+  ownership per agent, and have every agent read `docs/BRIEF.md` and
+  `docs/ARCHITECTURE.md` in the game repo first.
+- Agents must not commit, push or deploy. They report what they verified and
+  what they could not.
+- Trivial edits (one-line fixes, docs tweaks, commits) are fine inline.
+- Commit or push only when asked.
+
+## Tests
+
+- The game's test suite must stay green:
+  `godot --headless --path ../godot/neon-arena -s tests/run_tests.gd`
+
+## Changing models, animations or the map
+
+- Edit the script in `scenes/` here, then run it headless, for example:
+  `blender -b --python scenes/arena.py -- --no-render`
+  It exports straight into the game's `assets/` folder.
+- Then, in the game repo: reimport (`godot --headless --path . --import`) and,
+  if the map or the character's size changed, rebake the navmesh
+  (`godot --headless --path . -s tools/bake_arena_nav.gd`).
+- Commit in both repos.
+
+## Publishing
+
+- The browser build is republished with `tools/deploy_web.sh` in the game repo.
+  Only run it when asked.
+
+## The build ledger
+
+These two repos are meant as an open example of how this game was built with AI, so the full
+conversation history is published in the game repo as `docs/LEDGER.md`. It must cover every
+conversation held in this workspace, not only the first one.
+
+- Whenever you push the game repo, first regenerate the ledger and include it in that push. Also
+  regenerate it whenever asked.
+- Regenerate it from every session of this workspace, not one file:
+  `python3 tools/make_ledger.py ~/.claude/projects/<this workspace's project folder>`
+  (run in the game repo; the project folder is named after this folder's path with `/` as `-`).
+  If sessions were also run from the game repo's folder, pass that project folder as well.
+- The script scrubs email addresses, the home path and internal ids. Other words to remove are
+  listed in `.ledger-scrub` in the game repo, which is not committed. Keep it that way.
+- After regenerating, check `git diff --stat docs/LEDGER.md`: earlier sessions should be unchanged
+  and the new material appended. Scan the new part for personal details before committing.
+- Never hand-edit the ledger, and never leave a conversation out because it went badly; mistakes
+  and corrections are part of what it is for.
