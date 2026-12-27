@@ -380,7 +380,7 @@ def strafe(sgn):
     return fn
 
 
-CROUCH = add(RIFLE, pel=(0, 0.06, -0.42), pelr=(2, 0, 0), spn=(16, 0, 0), look=(2, 0, 0))
+CROUCH = add(RIFLE, pel=(0, 0.08, -0.60), pelr=(4, 0, 0), spn=(22, 0, 0), look=(-4, 0, 0))
 CROUCH.update(fl=(0.15, -0.36, 0, 8, 0, 0), fr=(-0.16, 0.16, 0, -24, 38, 36), kl=(0.18, -1, 0.2), kr=(-0.5, -1, -0.1))
 
 
@@ -395,7 +395,7 @@ CROUCH_FOOT = [(0.00, -0.42, 0.0, -6, 0), (0.18, -0.26, 0.0, 0, 0), (0.36, -0.10
 
 def crouch_walk(f, n):
     u = f / n
-    p = sway(CROUCH, u, 0.012, 0.03, 4, 1.5, 0.2)
+    p = sway(CROUCH, u, 0.012, 0.0, 4, 1.5, 0.2)
     for key, x, yaw, off in (("fl", 0.13, 10, 0.0), ("fr", -0.13, -16, 0.5)):
         y, cl, pit, bend = spline([(k[0], k[1:]) for k in CROUCH_FOOT], u + off, 1.0)
         p[key] = (x, y, cl, yaw, pit, bend)

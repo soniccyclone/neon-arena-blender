@@ -148,20 +148,27 @@ FOOT = []   # flat-ground footprints (x0, x1, y0, y1)
 SEALED = []  # solid boxes: no ground inside (would leave navmesh islands)
 
 
+# Standard low cover. The game's crouched hull is 1.25 m (movement.tres), so anything meant to hide a
+# crouching player is at least this tall; a standing player (eye 1.62 m) still sees and shoots over it.
+LOW = 1.35
+SILL = LOW + 0.05  # window sills: crouch under them, stand to shoot through
+
+
 def cover(x, y):
     COVER.append((x, y))
 
 
-def crate(x, y, z=GZ, size=1.1, rot=0.0, mat="wood_light"):
-    cbox("Props-col", mat, x, y, z, size, size, size, rot)
-    for h in (0.04, size - 0.14):  # banding
+def crate(x, y, z=GZ, size=1.1, rot=0.0, mat="wood_light", height=None):
+    height = height or max(size, LOW)
+    cbox("Props-col", mat, x, y, z, size, size, height, rot)
+    for h in (0.04, height - 0.14):  # banding
         cbox("Decor", "wood", x, y, z + h, size + 0.04, size + 0.04, 0.10, rot)
 
 
 def crate_stack(x, y, s=1):
     """2.3 m full-height cover with a waist-high step beside it."""
-    crate(x, y, size=1.3)
-    crate(x, y, GZ + 1.3, 1.05, 0.25 * s)
+    crate(x, y, size=1.3, height=1.3)
+    crate(x, y, GZ + 1.3, 1.05, 0.25 * s, height=1.05)
     crate(x, y + 1.3, size=1.25)
     cover(x - 1.35 * s, y + 0.3)
     cover(x, y - 1.35)
@@ -169,9 +176,9 @@ def crate_stack(x, y, s=1):
 
 def barrels(x, y, s=1):
     for i, (dx, dy) in enumerate([(0, 0), (0.0, 0.85), (0.8 * s, 0.4)]):
-        frustum("Props-col", ("red", "blue", "wood")[i], x + dx, y + dy, GZ, 0.42, 0.42, 1.15, 8)
-        for h in (0.2, 0.9):
-            frustum("Decor", "metal", x + dx, y + dy, GZ + h, 0.45, 0.45, 0.07, 8)
+        frustum("Props-col", ("red", "blue", "wood")[i], x + dx, y + dy, GZ, 0.44, 0.44, LOW, 8)
+        for h in (0.22, 1.06):
+            frustum("Decor", "metal", x + dx, y + dy, GZ + h, 0.47, 0.47, 0.07, 8)
     cover(x - 1.05 * s, y + 0.4)
 
 
@@ -195,8 +202,8 @@ def container(x, y, along_x, mat, s=1, z=GZ, points=True):
             cover(x - s * 0.3, y - sy / 2 - 0.7)
 
 
-def low_wall(x0, y0, x1, y1, z=GZ, h=1.1, t=0.55, pts=1, side=1):
-    """Waist-high dry-stone wall from (x0,y0) to (x1,y1)."""
+def low_wall(x0, y0, x1, y1, z=GZ, h=LOW + 0.06, t=0.55, pts=1, side=1):
+    """Chest-high dry-stone wall from (x0,y0) to (x1,y1)."""
     a, b = Vector((x0, y0)), Vector((x1, y1))
     d = b - a
     n = max(1, round(d.length / 1.6))
@@ -223,11 +230,11 @@ def outcrop(x, y, key, mirror=1, z=GZ, r=1.7, h=2.6, pts=True):
 
 
 def boulder(x, y, key, mirror=1, z=GZ, r=1.1):
-    rock("Rocks-col", "rock_dark", x, y, z + r * 0.35, r, r, r * 0.95, key, mirror=mirror)
+    rock("Rocks-col", "rock_dark", x, y, z + r * 0.45, r, r, r * 1.3, key, mirror=mirror)  # tall enough to crouch behind
     cover(x - mirror * (r * 1.2 + 0.65), y)
 
 
-def boat(x, y, rot, group="Boats-col", z=GZ, L=5.5, W=2.2, H=1.3, upturned=True, mat="blue"):
+def boat(x, y, rot, group="Boats-col", z=GZ, L=5.5, W=2.2, H=1.45, upturned=True, mat="blue"):
     """Low-poly hull: upturned on land (cover) or afloat."""
     c, s = math.cos(rot), math.sin(rot)
     wx = lambda u, v, h: (x + u * c - v * s, y + u * s + v * c, h)
@@ -288,7 +295,7 @@ def cottage(s, cx=22.0, cy=-9.5, w=9.0, d=7.0):
     x0, x1, y0, y1 = x - w / 2, x + w / 2, cy - d / 2, cy + d / 2
     FOOT.append((x0, x1, y0, y1))
     door = lambda c: (c, DOOR_W, 0.0, DOOR_H)
-    win = lambda c: (c, 1.5, 1.15, 2.25)
+    win = lambda c: (c, 1.5, SILL, 2.25)
     wall_run("white", "x", y1, x0 - 0.175, x1 + 0.175, [win(x - 2.3), win(x + 2.3)])
     wall_run("white", "x", y0, x0 - 0.175, x1 + 0.175, [door(x - s * 1.5), win(x + s * 2.3)])
     wall_run("white", "y", x0, y0 + 0.175, y1 - 0.175, [door(cy + 0.6)])
@@ -296,8 +303,8 @@ def cottage(s, cx=22.0, cy=-9.5, w=9.0, d=7.0):
     box("Roofs", "wood", x0, x1, y0, y1, GZ + 3.0, GZ + 3.15)  # ceiling, 3 m interior
     gable_roof(x, cy, GZ + 3.15, w, d, 2.0, "roof")
     box("Roofs", "stone", x + s * 2.6, x + s * 3.3, cy + 0.4, cy + 1.1, GZ + 3.6, GZ + 5.6)
-    # furniture: waist-high table and a corner crate
-    cbox("Props-col", "wood", x + s * 0.4, cy + 0.9, GZ, 1.8, 1.0, 1.0)
+    # furniture: a counter and a corner crate
+    cbox("Props-col", "wood", x + s * 0.4, cy + 0.9, GZ, 1.8, 1.0, LOW)
     crate(x - s * 3.5, cy - 2.4, size=1.1)
     cover(x + s * 0.4, cy + 2.2)
     cover(x - s * 3.3, cy + 2.4)
@@ -307,8 +314,8 @@ def boat_shed(s, cx=21.0, cy=-27.0, w=9.0, d=7.0):
     x = s * cx
     x0, x1, y0, y1 = x - w / 2, x + w / 2, cy - d / 2, cy + d / 2
     FOOT.append((x0, x1, y0, y1))
-    wall_run("blue", "x", y1, x0, x1, [(x + s * 1.5, DOOR_W, 0.0, DOOR_H), (x - s * 2.4, 1.5, 1.15, 2.25)])
-    wall_run("blue", "x", y0, x0, x1, [(x, 3.0, 1.15, 2.3)])
+    wall_run("blue", "x", y1, x0, x1, [(x + s * 1.5, DOOR_W, 0.0, DOOR_H), (x - s * 2.4, 1.5, SILL, 2.25)])
+    wall_run("blue", "x", y0, x0, x1, [(x, 3.0, SILL, 2.3)])
     for xx in (x0 + 0.175, x1 - 0.175):  # both ends open: 3.6 m doorway
         wall_run("blue", "y", xx, y0 + 0.175, y1 - 0.175, [(cy, 3.6, 0.0, 2.7)])
     box("Roofs", "wood", x0, x1, y0, y1, GZ + 3.0, GZ + 3.15)
@@ -652,10 +659,10 @@ def half(s):
 
 def centre():
     # plaza well
-    frustum("Props-col", "stone", 0, -12.0, GZ, 1.5, 1.4, 1.05, 10)
-    frustum("Decor", "dark", 0, -12.0, GZ + 1.05, 1.1, 1.1, 0.02, 10)
+    frustum("Props-col", "stone", 0, -12.0, GZ, 1.5, 1.4, LOW, 10)
+    frustum("Decor", "dark", 0, -12.0, GZ + LOW, 1.1, 1.1, 0.02, 10)
     for sx in (-1.2, 1.2):
-        box("Props-col", "wood", sx - 0.1, sx + 0.1, -12.1, -11.9, GZ + 1.0, GZ + 3.0)
+        box("Props-col", "wood", sx - 0.1, sx + 0.1, -12.1, -11.9, GZ + LOW - 0.05, GZ + 3.0)
     gable_roof(0, -12.0, GZ + 3.0, 2.7, 1.4, 0.8, "roof", 0.1)
     for p in ((-2.3, -12.0), (2.3, -12.0), (0, -9.8), (0, -14.2)):
         cover(*p)
