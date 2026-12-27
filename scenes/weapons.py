@@ -6,9 +6,16 @@ Convention: object origin = right-hand grip point, barrel/blade along -Y, up = +
 Every weapon has one child empty: `muzzle` (guns) or `tip` (katana).
 """
 import bpy, bmesh, math, os
+from pathlib import Path
 from mathutils import Vector
 
-OUT_DIR = "/home/nathan/code-stuff/godot/neon-arena/assets/weapons"
+def game_dir():
+    """The neon-arena Godot project: $NEON_ARENA_DIR, else a checkout next to this repo."""
+    here = Path(__file__).resolve().parent.parent.parent
+    cands = [here / "neon-arena", here / "godot/neon-arena"]
+    return Path(os.environ.get("NEON_ARENA_DIR") or next((c for c in cands if c.exists()), cands[0]))
+
+OUT_DIR = str(game_dir() / "assets/weapons")
 ARMOR, GRIP, GLOW = 0, 1, 2
 
 

@@ -6,7 +6,7 @@ Writes scenes/arena.blend, exports/arena.glb, the Godot project's assets/maps/ar
 and renders/arena_*.png. Long axis is X: team 0 (cyan) at -X, team 1 (amber) at +X.
 Gameplay geometry is mirrored in X. Ground is z = 1.0, sea z = 0, high ground z = 2.8.
 """
-import bpy, bmesh, math, random, shutil, sys
+import bpy, bmesh, math, os, random, shutil, sys
 from collections import deque
 from pathlib import Path
 from mathutils import Vector, Matrix
@@ -14,7 +14,9 @@ from mathutils.bvhtree import BVHTree
 from mathutils.geometry import delaunay_2d_cdt
 
 ROOT = Path(__file__).resolve().parent.parent
-GODOT_MAPS = ROOT.parent / "godot/neon-arena/assets/maps"
+_cands = [ROOT.parent / "neon-arena", ROOT.parent / "godot/neon-arena"]
+# The neon-arena Godot project: $NEON_ARENA_DIR, else a checkout next to this repo.
+GODOT_MAPS = Path(os.environ.get("NEON_ARENA_DIR") or next((c for c in _cands if c.exists()), _cands[0])) / "assets/maps"
 GZ, HZ = 1.0, 2.8  # ground level, raised level
 SEED = 7
 rng = random.Random(SEED)

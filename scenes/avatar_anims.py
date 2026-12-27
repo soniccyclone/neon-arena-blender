@@ -18,10 +18,17 @@ Pose keys (all tuples of floats, so any two poses can be interpolated):
   cr/cl      finger curl 0..1, thumb 0..1, index 0..1
 """
 import bpy, json, math, os, struct
+from pathlib import Path
 from mathutils import Matrix, Quaternion, Vector
 
-ROOT = "/home/nathan/code-stuff/blender-mcp/scenes"
-OUT_DIR = "/home/nathan/code-stuff/godot/neon-arena/assets/avatars"
+def game_dir():
+    """The neon-arena Godot project: $NEON_ARENA_DIR, else a checkout next to this repo."""
+    here = Path(__file__).resolve().parent.parent.parent
+    cands = [here / "neon-arena", here / "godot/neon-arena"]
+    return Path(os.environ.get("NEON_ARENA_DIR") or next((c for c in cands if c.exists()), cands[0]))
+
+ROOT = str(Path(__file__).resolve().parent)
+OUT_DIR = str(game_dir() / "assets/avatars")
 FPS = 30
 R = math.radians
 

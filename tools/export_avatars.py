@@ -1,6 +1,7 @@
 """Exports each avatar (armature + its meshes) at the origin as .glb and .fbx."""
 import bpy, os
-OUT = "/home/nathan/code-stuff/blender-mcp/exports"
+from pathlib import Path
+OUT = str(Path(__file__).resolve().parent.parent / "exports")  # __file__ is set by tools/call.py
 win = bpy.context.window or bpy.context.window_manager.windows[0]
 area = next(a for a in win.screen.areas if a.type == "VIEW_3D")
 ctx = dict(window=win, area=area, region=next(r for r in area.regions if r.type == "WINDOW"))

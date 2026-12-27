@@ -4,9 +4,11 @@ Everything is generated: meshes are lofted tubes with analytic skin weights,
 so there is no dependence on automatic weighting. Re-running rebuilds the file.
 """
 import bpy, bmesh, math
+from pathlib import Path
 from mathutils import Vector, geometry
 
-OUT = "/home/nathan/code-stuff/blender-mcp/scenes/avatars.blend"
+# __file__ is set by tools/call.py when this runs through the MCP server.
+OUT = str(Path(__file__).resolve().parent / "avatars.blend")
 SUIT, ARMOR, VISOR, GLOW = 0, 1, 2, 3
 
 

@@ -1,13 +1,49 @@
-# Blender MCP setup
+# neon-arena-blender
 
-Local setup for driving Blender from Claude Code through the official
-[Blender Lab MCP server](https://www.blender.org/lab/mcp-server/).
+The Blender side of [Neon Arena](https://github.com/soniccyclone/neon-arena), a small Godot
+arena shooter built end-to-end with AI coding agents. This repo is the workspace the whole
+thing was built from: Claude Code was run in this folder, drove Blender through the official
+[Blender Lab MCP server](https://www.blender.org/lab/mcp-server/), and wrote the scripts here
+that generate every model in the game.
 
-- `blender_mcp/` — upstream source, as a git submodule (server in `mcp/`, add-on in `addon/`)
-- `.mcp.json` — registers the server with Claude Code as `blender`
-- `.venv/`, `build/` — generated, not committed
+The full conversation, prompts included, is in the game repo's
+[build ledger](https://github.com/soniccyclone/neon-arena/blob/master/docs/LEDGER.md).
 
-## Rebuilding from a fresh clone
+![Avatars](renders/avatars.png)
+
+## What's here
+
+| Path | What it is |
+|---|---|
+| `scenes/*.py` | Generator scripts: lighthouse, avatars, avatar animations, weapons, arena map. Everything is procedural; no model was hand-edited. |
+| `scenes/*.blend` | The saved results of those scripts. |
+| `exports/` | Avatar and arena exports (`.glb`, `.fbx`). |
+| `renders/` | Preview renders the agent made to check its own work. |
+| `tools/` | Small helpers: a command-line MCP client (`call.py`), a camera-and-render script (`shot.sh`), pose and export scripts. |
+| `blender_mcp/` | Upstream MCP server and add-on, as a git submodule. |
+| `.mcp.json` | Registers the server with Claude Code as `blender`. |
+
+## Regenerating the game's models
+
+Requires Blender 5.1+. These three run headless and need no MCP server:
+
+```sh
+blender -b --python scenes/arena.py -- --no-render   # map
+blender -b --python scenes/weapons.py                # weapon models
+blender -b --python scenes/avatar_anims.py           # avatar animations (reads scenes/avatars.blend)
+```
+
+They export straight into the game's `assets/` folder. The game project is found at
+`$NEON_ARENA_DIR` if set, otherwise at `../neon-arena` or `../godot/neon-arena`.
+
+`scenes/lighthouse.py` and `scenes/avatars.py` were written to be sent to an open Blender
+through the MCP server:
+
+```sh
+.venv/bin/python tools/call.py execute_blender_code '{"code":"@scenes/avatars.py"}'
+```
+
+## Setting up the MCP server
 
 Requires Blender 5.1+ and Python 3.10+.
 
@@ -27,10 +63,10 @@ blender --command extension install-file -r user_default --enable build/mcp-1.0.
 Then in Blender, turn on Preferences → System → Network → Allow Online Access
 (the add-on will not start without it). The add-on auto-starts on `localhost:9876`.
 
-`.mcp.json` uses an absolute path to `.venv/bin/blender-mcp`; update it if the
-checkout lives somewhere other than `/home/nathan/code-stuff/blender-mcp`.
+`.mcp.json` holds an absolute path to `.venv/bin/blender-mcp` on the author's machine;
+change it to match your checkout.
 
-## Updating
+To update the server later:
 
 ```sh
 git submodule update --remote blender_mcp
@@ -43,3 +79,9 @@ Then rebuild and reinstall the add-on as above.
 
 The server runs model-written Python inside Blender with no real sandbox.
 Save your work first.
+
+## Licence
+
+MIT, see `LICENSE`. That covers the scripts, `.blend` files, exports and renders in this repo.
+The `blender_mcp/` submodule is Blender's own project and is GPL-3; none of its code is
+stored here.
