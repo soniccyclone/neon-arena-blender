@@ -1,0 +1,999 @@
+"""Lighthouse arena for Neon Arena (8 v 8). Deterministic, headless:
+
+    blender -b --python scenes/arena.py [-- --no-render]
+
+Writes scenes/arena.blend, exports/arena.glb, the Godot project's assets/maps/arena.glb
+and renders/arena_*.png. Long axis is X: team 0 (cyan) at -X, team 1 (amber) at +X.
+Gameplay geometry is mirrored in X. Ground is z = 1.0, sea z = 0, high ground z = 2.8.
+"""
+import bpy, bmesh, math, random, shutil, sys
+from collections import deque
+from pathlib import Path
+from mathutils import Vector, Matrix
+from mathutils.bvhtree import BVHTree
+from mathutils.geometry import delaunay_2d_cdt
+
+ROOT = Path(__file__).resolve().parent.parent
+GODOT_MAPS = ROOT.parent / "godot/neon-arena/assets/maps"
+GZ, HZ = 1.0, 2.8  # ground level, raised level
+SEED = 7
+rng = random.Random(SEED)
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+scene = bpy.context.scene
+
+
+# ------------------------------------------------------------------ materials
+def material(name, rgb, rough=0.8, emit=0.0):
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    m.diffuse_color = (*rgb, 1.0)
+    bsdf = next(n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    bsdf.inputs["Base Color"].default_value = (*rgb, 1.0)
+    bsdf.inputs["Roughness"].default_value = rough
+    if emit:
+        bsdf.inputs["Emission Color"].default_value = (*rgb, 1.0)
+        bsdf.inputs["Emission Strength"].default_value = emit
+    return m
+
+
+M = {k: material(*v) for k, v in {
+    # first block: same colours as scenes/lighthouse.py
+    "rock": ("M_Rock", (0.33, 0.31, 0.29)),
+    "rock_dark": ("M_RockDark", (0.20, 0.19, 0.19)),
+    "grass": ("M_Grass", (0.27, 0.48, 0.18)),
+    "sea": ("M_Sea", (0.05, 0.30, 0.45), 0.25),
+    "white": ("M_PaintWhite", (0.92, 0.90, 0.85)),
+    "red": ("M_PaintRed", (0.72, 0.08, 0.06)),
+    "stone": ("M_Stone", (0.55, 0.53, 0.50)),
+    "dark": ("M_Dark", (0.04, 0.04, 0.05)),
+    "metal": ("M_Metal", (0.10, 0.10, 0.11), 0.4),
+    "lamp": ("M_LampGlass", (1.0, 0.82, 0.35), 0.2, 3.0),
+    "roof": ("M_Roof", (0.45, 0.16, 0.10)),
+    # additions
+    "wood": ("M_Wood", (0.30, 0.17, 0.08)),
+    "wood_light": ("M_WoodLight", (0.52, 0.34, 0.16)),
+    "path": ("M_Path", (0.42, 0.36, 0.27)),
+    "blue": ("M_PaintBlue", (0.09, 0.22, 0.36)),
+    "cyan": ("M_TeamCyan", (0.02, 0.75, 0.90), 0.5, 1.0),
+    "amber": ("M_TeamAmber", (1.0, 0.42, 0.02), 0.5, 1.0),
+}.items()}
+
+
+# ------------------------------------------------------------------ geometry accumulator
+class Group:
+    """One exported object: many primitives merged."""
+    def __init__(self):
+        self.verts, self.faces, self.mats = [], [], []
+
+    def add(self, verts, faces, mats):
+        n = len(self.verts)
+        self.verts += [tuple(v) for v in verts]
+        self.faces += [[i + n for i in f] for f in faces]
+        self.mats += mats if isinstance(mats, list) else [mats] * len(faces)
+
+    def add_bm(self, bm, mat, recalc=True):
+        if recalc:
+            bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+        bm.verts.index_update()
+        self.add([v.co.copy() for v in bm.verts], [[v.index for v in f.verts] for f in bm.faces], mat)
+        bm.free()
+
+
+GROUPS = {}
+
+
+def G(name):
+    return GROUPS.setdefault(name, Group())
+
+
+def solid(group, mat, pts_bottom, pts_top, cap_bottom=True):
+    """Prism between two equally long rings of 3D points."""
+    n = len(pts_bottom)
+    bm = bmesh.new()
+    b = [bm.verts.new(p) for p in pts_bottom]
+    t = [bm.verts.new(p) for p in pts_top]
+    bm.faces.new(t)
+    if cap_bottom:
+        bm.faces.new(b[::-1])
+    for i in range(n):
+        j = (i + 1) % n
+        bm.faces.new((b[i], b[j], t[j], t[i]))
+    G(group).add_bm(bm, M[mat])
+
+
+def box(group, mat, x0, x1, y0, y1, z0, z1):
+    x0, x1 = sorted((x0, x1))
+    y0, y1 = sorted((y0, y1))
+    ring = lambda z: [(x0, y0, z), (x1, y0, z), (x1, y1, z), (x0, y1, z)]
+    solid(group, mat, ring(z0), ring(z1))
+
+
+def cbox(group, mat, cx, cy, z, sx, sy, sz, rot=0.0):
+    c, s = math.cos(rot), math.sin(rot)
+    ring = lambda h: [(cx + x * c - y * s, cy + x * s + y * c, h) for x, y in
+                      ((-sx / 2, -sy / 2), (sx / 2, -sy / 2), (sx / 2, sy / 2), (-sx / 2, sy / 2))]
+    solid(group, mat, ring(z), ring(z + sz))
+
+
+def frustum(group, mat, cx, cy, z, r1, r2, h, segs=10, cap_bottom=True):
+    ring = lambda r, zz: [(cx + r * math.cos(i * math.tau / segs), cy + r * math.sin(i * math.tau / segs), zz)
+                          for i in range(segs)]
+    solid(group, mat, ring(r1, z), ring(r2, z + h), cap_bottom)
+
+
+def rock(group, mat, x, y, z, rx, ry, rz, key, subdiv=1, jitter=0.22, mirror=1):
+    """Faceted boulder. Same key + mirror=-1 gives the mirrored twin."""
+    r = random.Random("rock-%s" % key)
+    bm = bmesh.new()
+    bmesh.ops.create_icosphere(bm, subdivisions=subdiv, radius=1.0)
+    rot = Matrix.Rotation(r.uniform(0, math.tau), 3, "Z")
+    for v in bm.verts:
+        v.co += v.co.normalized() * r.uniform(-jitter, jitter)
+        p = rot @ v.co
+        v.co = Vector((x + mirror * p.x * rx, y + p.y * ry, z + p.z * rz))
+    # recalc_face_normals guesses from stale normals here and turned some rocks inside out, which
+    # also made their collision one-way. The sign of the volume is exact.
+    if bm.calc_volume(signed=True) < 0.0:
+        bmesh.ops.reverse_faces(bm, faces=bm.faces[:])
+    bm.normal_update()
+    G(group).add_bm(bm, M[mat], recalc=False)
+
+
+# ------------------------------------------------------------------ cover / blockers
+COVER = []  # (x, y)
+FOOT = []   # flat-ground footprints (x0, x1, y0, y1)
+SEALED = []  # solid boxes: no ground inside (would leave navmesh islands)
+
+
+def cover(x, y):
+    COVER.append((x, y))
+
+
+def crate(x, y, z=GZ, size=1.1, rot=0.0, mat="wood_light"):
+    cbox("Props-col", mat, x, y, z, size, size, size, rot)
+    for h in (0.04, size - 0.14):  # banding
+        cbox("Decor", "wood", x, y, z + h, size + 0.04, size + 0.04, 0.10, rot)
+
+
+def crate_stack(x, y, s=1):
+    """2.3 m full-height cover with a waist-high step beside it."""
+    crate(x, y, size=1.3)
+    crate(x, y, GZ + 1.3, 1.05, 0.25 * s)
+    crate(x, y + 1.3, size=1.25)
+    cover(x - 1.35 * s, y + 0.3)
+    cover(x, y - 1.35)
+
+
+def barrels(x, y, s=1):
+    for i, (dx, dy) in enumerate([(0, 0), (0.0, 0.85), (0.8 * s, 0.4)]):
+        frustum("Props-col", ("red", "blue", "wood")[i], x + dx, y + dy, GZ, 0.42, 0.42, 1.15, 8)
+        for h in (0.2, 0.9):
+            frustum("Decor", "metal", x + dx, y + dy, GZ + h, 0.45, 0.45, 0.07, 8)
+    cover(x - 1.05 * s, y + 0.4)
+
+
+def container(x, y, along_x, mat, s=1, z=GZ, points=True):
+    sx, sy = (5.0, 2.2) if along_x else (2.2, 5.0)
+    box("Props-col", mat, x - sx / 2, x + sx / 2, y - sy / 2, y + sy / 2, z, z + 2.5)
+    if z == GZ:
+        a, b = sx / 2 - 0.05, sy / 2 - 0.05
+        SEALED.append([(x - a, y - b), (x + a, y - b), (x + a, y + b), (x - a, y + b)])
+    for i in range(-2, 3):  # ribs
+        if along_x:
+            box("Decor", mat, x + i - 0.12, x + i + 0.12, y - sy / 2 - 0.06, y + sy / 2 + 0.06, z + 0.15, z + 2.35)
+        else:
+            box("Decor", mat, x - sx / 2 - 0.06, x + sx / 2 + 0.06, y + i - 0.12, y + i + 0.12, z + 0.15, z + 2.35)
+    if points:
+        if along_x:
+            cover(x - s * (sx / 2 + 0.7), y)
+            cover(x - s * 1.2, y - sy / 2 - 0.7)
+        else:
+            cover(x - s * (sx / 2 + 0.7), y - 1.0)
+            cover(x - s * 0.3, y - sy / 2 - 0.7)
+
+
+def low_wall(x0, y0, x1, y1, z=GZ, h=1.1, t=0.55, pts=1, side=1):
+    """Waist-high dry-stone wall from (x0,y0) to (x1,y1)."""
+    a, b = Vector((x0, y0)), Vector((x1, y1))
+    d = b - a
+    n = max(1, round(d.length / 1.6))
+    ang = math.atan2(d.y, d.x)
+    r = random.Random("wall-%.1f-%.1f" % (abs(x0), y0))
+    for i in range(n):
+        c = a + d * ((i + 0.5) / n)
+        cbox("Walls-col", "stone" if i % 2 else "rock", c.x, c.y, z, d.length / n, t, h + r.uniform(-0.06, 0.08), ang)
+    nrm = Vector((-d.y, d.x)).normalized()
+    if nrm.x * side > 0 or (abs(nrm.x) < 1e-6 and nrm.y * side > 0):
+        nrm = -nrm  # default: the side facing own spawn (-X for side=+1) / -Y
+    for i in range(pts):
+        c = a + d * ((i + 1) / (pts + 1)) + nrm * (t / 2 + 0.65)
+        cover(c.x, c.y)
+
+
+def outcrop(x, y, key, mirror=1, z=GZ, r=1.7, h=2.6, pts=True):
+    """Full-height rock cluster."""
+    rock("Rocks-col", "rock", x, y, z + 0.5, r, r * 0.85, h * 0.85, key, mirror=mirror)
+    rock("Rocks-col", "rock_dark", x + mirror * r * 0.75, y + 0.5, z + 0.2, r * 0.6, r * 0.6, h * 0.45, key + "b", mirror=mirror)
+    if pts:
+        cover(x - mirror * (r * 1.2 + 0.7), y)
+        cover(x, y - r * 1.15 - 0.7)
+
+
+def boulder(x, y, key, mirror=1, z=GZ, r=1.1):
+    rock("Rocks-col", "rock_dark", x, y, z + r * 0.35, r, r, r * 0.95, key, mirror=mirror)
+    cover(x - mirror * (r * 1.2 + 0.65), y)
+
+
+def boat(x, y, rot, group="Boats-col", z=GZ, L=5.5, W=2.2, H=1.3, upturned=True, mat="blue"):
+    """Low-poly hull: upturned on land (cover) or afloat."""
+    c, s = math.cos(rot), math.sin(rot)
+    wx = lambda u, v, h: (x + u * c - v * s, y + u * s + v * c, h)
+    prof = [(-L / 2, -W * 0.36), (L * 0.18, -W / 2), (L / 2, 0), (L * 0.18, W / 2), (-L / 2, W * 0.36)]
+    wide = [(u, v) for u, v in prof]
+    keel = [(u * 0.82, v * 0.35) for u, v in prof]
+    lo, hi = (wide, keel) if upturned else (keel, wide)
+    solid(group, mat, [wx(u, v, z) for u, v in lo], [wx(u, v, z + H) for u, v in hi])
+    rim_z = z + 0.05 if upturned else z + H - 0.12
+    solid("Decor", "white", [wx(u * 1.03, v * 1.05, rim_z) for u, v in wide],
+          [wx(u * 1.03, v * 1.05, rim_z + 0.16) for u, v in wide])
+    if upturned:
+        solid("Decor", "wood", [wx(u, v, z + H - 0.02) for u, v in ((-L * 0.4, -0.08), (L * 0.36, -0.08), (L * 0.36, 0.08), (-L * 0.4, 0.08))],
+              [wx(u, v, z + H + 0.14) for u, v in ((-L * 0.4, -0.08), (L * 0.36, -0.08), (L * 0.36, 0.08), (-L * 0.4, 0.08))])
+    else:
+        solid("Decor", "wood_light", [wx(u * 0.9, v * 0.82, z + H) for u, v in wide], [wx(u * 0.9, v * 0.82, z + H + 0.03) for u, v in wide])
+        frustum("Decor", "wood", x, y, z + H, 0.1, 0.06, 3.6, 6)
+
+
+# ------------------------------------------------------------------ buildings
+def wall_run(mat, axis, fixed, a0, a1, openings, z0=GZ, h=3.0, t=0.35):
+    """Wall along 'x' or 'y' with openings [(centre, width, sill, top)]."""
+    def seg(u0, u1, b, tp):
+        if u1 - u0 < 0.01 or tp - b < 0.01:
+            return
+        if axis == "x":
+            box("Buildings-col", mat, u0, u1, fixed - t / 2, fixed + t / 2, z0 + b, z0 + tp)
+        else:
+            box("Buildings-col", mat, fixed - t / 2, fixed + t / 2, u0, u1, z0 + b, z0 + tp)
+
+    u = a0
+    for c, w, sill, top in sorted(openings):
+        seg(u, c - w / 2, 0, h)
+        seg(c - w / 2, c + w / 2, 0, sill)
+        seg(c - w / 2, c + w / 2, top, h)
+        u = c + w / 2
+        # dark frame trim (visual only)
+        for uu in (c - w / 2 - 0.07, c + w / 2 - 0.01):
+            if axis == "x":
+                box("Decor", "wood", uu, uu + 0.08, fixed - t / 2 - 0.04, fixed + t / 2 + 0.04, z0 + sill, z0 + top)
+            else:
+                box("Decor", "wood", fixed - t / 2 - 0.04, fixed + t / 2 + 0.04, uu, uu + 0.08, z0 + sill, z0 + top)
+    seg(u, a1, 0, h)
+
+
+def gable_roof(cx, cy, z, w, d, rise, mat, over=0.45):
+    a, b = w / 2 + over, d / 2 + over
+    vs = [(cx - a, cy - b, z), (cx + a, cy - b, z), (cx + a, cy + b, z), (cx - a, cy + b, z),
+          (cx - a, cy, z + rise), (cx + a, cy, z + rise)]
+    G("Roofs").add(vs, [(0, 1, 5, 4), (2, 3, 4, 5), (3, 0, 4), (1, 2, 5), (3, 2, 1, 0)], M[mat])
+
+
+DOOR_W, DOOR_H = 1.9, 2.55
+
+
+def cottage(s, cx=22.0, cy=-9.5, w=9.0, d=7.0):
+    x = s * cx
+    x0, x1, y0, y1 = x - w / 2, x + w / 2, cy - d / 2, cy + d / 2
+    FOOT.append((x0, x1, y0, y1))
+    door = lambda c: (c, DOOR_W, 0.0, DOOR_H)
+    win = lambda c: (c, 1.5, 1.15, 2.25)
+    wall_run("white", "x", y1, x0 - 0.175, x1 + 0.175, [win(x - 2.3), win(x + 2.3)])
+    wall_run("white", "x", y0, x0 - 0.175, x1 + 0.175, [door(x - s * 1.5), win(x + s * 2.3)])
+    wall_run("white", "y", x0, y0 + 0.175, y1 - 0.175, [door(cy + 0.6)])
+    wall_run("white", "y", x1, y0 + 0.175, y1 - 0.175, [door(cy - 0.6)])
+    box("Roofs", "wood", x0, x1, y0, y1, GZ + 3.0, GZ + 3.15)  # ceiling, 3 m interior
+    gable_roof(x, cy, GZ + 3.15, w, d, 2.0, "roof")
+    box("Roofs", "stone", x + s * 2.6, x + s * 3.3, cy + 0.4, cy + 1.1, GZ + 3.6, GZ + 5.6)
+    # furniture: waist-high table and a corner crate
+    cbox("Props-col", "wood", x + s * 0.4, cy + 0.9, GZ, 1.8, 1.0, 1.0)
+    crate(x - s * 3.5, cy - 2.4, size=1.1)
+    cover(x + s * 0.4, cy + 2.2)
+    cover(x - s * 3.3, cy + 2.4)
+
+
+def boat_shed(s, cx=21.0, cy=-27.0, w=9.0, d=7.0):
+    x = s * cx
+    x0, x1, y0, y1 = x - w / 2, x + w / 2, cy - d / 2, cy + d / 2
+    FOOT.append((x0, x1, y0, y1))
+    wall_run("blue", "x", y1, x0, x1, [(x + s * 1.5, DOOR_W, 0.0, DOOR_H), (x - s * 2.4, 1.5, 1.15, 2.25)])
+    wall_run("blue", "x", y0, x0, x1, [(x, 3.0, 1.15, 2.3)])
+    for xx in (x0 + 0.175, x1 - 0.175):  # both ends open: 3.6 m doorway
+        wall_run("blue", "y", xx, y0 + 0.175, y1 - 0.175, [(cy, 3.6, 0.0, 2.7)])
+    box("Roofs", "wood", x0, x1, y0, y1, GZ + 3.0, GZ + 3.15)
+    gable_roof(x, cy, GZ + 3.15, w, d, 1.5, "wood")
+    crate(x - s * 0.5, cy - 2.4)
+    crate(x + s * 0.65, cy - 2.45, size=1.0, rot=0.2)
+    cover(x, cy - 1.2)
+    cover(x - s * 3.0, cy + 2.4)
+
+
+# ------------------------------------------------------------------ ground, high ground, ramps
+def mirrored_outline():
+    south = [(-50, -30), (-42, -36), (-28, -37), (-10, -35.5)]
+    east = [(-54, 0), (-52, -20)]
+    north = [(-10, 37.8), (-30, 37.8), (-44, 33), (-52, 22)]
+    left_s = east[1:] + south
+    right_s = [(-x, y) for x, y in reversed(left_s)]
+    right_n = [(-x, y) for x, y in reversed(north)]
+    return left_s + right_s + [(54, 0)] + right_n + north + [(-54, 0)]  # counter-clockwise
+
+
+OUTLINE = mirrored_outline()
+
+LIGHT_PLAT = [(-10, 4), (-7, 1), (7, 1), (10, 4), (10, 14), (7, 17), (-7, 17), (-10, 14)]
+CLIFF_PLAT = [(-24, 22), (-8, 22), (8, 22), (24, 22), (24, 37.6), (8, 37.6), (-8, 37.6), (-24, 37.6)]
+PLATFORMS = {"light": LIGHT_PLAT, "cliff": CLIFF_PLAT}
+
+RAMPS = []  # (top edge p0, p1, direction of descent, length)
+for s in (-1, 1):
+    RAMPS += [((s * 10, 6.0), (s * 10, 11.0), (s, 0), 5.0),      # lighthouse rock, sides
+              ((s * 24, 25.0), (s * 24, 31.0), (s, 0), 6.0),     # cliff path, ends
+              ((s * 13, 22.0), (s * 18, 22.0), (0, -1), 5.0)]    # cliff path, south face
+RAMPS.append(((-2.75, 1.0), (2.75, 1.0), (0, -1), 5.0))          # lighthouse rock, front
+
+
+def ramp_poly(r):
+    p0, p1, d, ln = r
+    return [p0, p1, (p1[0] + d[0] * ln, p1[1] + d[1] * ln), (p0[0] + d[0] * ln, p0[1] + d[1] * ln)]
+
+
+def inside(p, poly):
+    x, y = p
+    res = False
+    for i in range(len(poly)):
+        (ax, ay), (bx, by) = poly[i], poly[(i + 1) % len(poly)]
+        if (ay > y) != (by > y) and x < (bx - ax) * (y - ay) / (by - ay) + ax:
+            res = not res
+    return res
+
+
+def seg_dist(p, a, b):
+    p, a, b = Vector(p), Vector(a), Vector(b)
+    t = max(0, min(1, (p - a).dot(b - a) / (b - a).length_squared))
+    return (p - (a + (b - a) * t)).length
+
+
+def poly_dist(p, poly):
+    return min(seg_dist(p, poly[i], poly[(i + 1) % len(poly)]) for i in range(len(poly)))
+
+
+def ground_material(x, y):
+    ax = abs(x)
+    for x0, x1, y0, y1 in FOOT:
+        if x0 < x < x1 and y0 < y < y1:
+            return "wood"
+    if y < -20 and ax < 40:
+        return "stone"                                   # quay
+    if -5.5 < y < 1.5 and ax < 40 or (ax < 9 and -14 < y < 1):
+        return "path"                                    # village street and plaza
+    if 34.5 < ax < 37 or (ax < 3 and y < -10):
+        return "path"
+    if ax > 39 and abs(y) < 24:
+        return "stone" if 44 < ax < 46 else "path"      # spawn yard with a paved strip
+    return "grass"
+
+
+def triangulated_top(boundary, holes, spacing, zfun, matfun, group, regions=()):
+    """Constrained Delaunay surface with jittered interior points."""
+    pts, edges = [], []
+    for poly in [boundary] + list(holes) + list(regions):
+        n0 = len(pts)
+        dense = []
+        for i in range(len(poly)):
+            a, b = Vector(poly[i]), Vector(poly[(i + 1) % len(poly)])
+            k = max(1, math.ceil((b - a).length / spacing))
+            dense += [a.lerp(b, j / k) for j in range(k)]
+        pts += dense
+        edges += [(n0 + i, n0 + (i + 1) % len(dense)) for i in range(len(dense))]
+    xs, ys = [p[0] for p in boundary], [p[1] for p in boundary]
+    y, row = min(ys), 0
+    r = random.Random("top" + group + str(len(boundary)) + str(boundary[0]))
+    while y < max(ys):
+        x = min(xs) + (spacing / 2 if row % 2 else 0)
+        while x < max(xs):
+            p = (x + r.uniform(-0.3, 0.3) * spacing, y + r.uniform(-0.3, 0.3) * spacing)
+            polys = [boundary] + list(holes) + list(regions)
+            if inside(p, boundary) and all(poly_dist(p, q) > spacing * 0.35 for q in polys):
+                pts.append(Vector(p))
+            x += spacing
+        y += spacing * 0.87
+        row += 1
+    vs, _e, faces, *_ = delaunay_2d_cdt(pts, edges, [], 0, 1e-5)
+    out_v = [(v.x, v.y, zfun(v.x, v.y)) for v in vs]
+    out_f, mats = [], []
+    for f in faces:
+        c = (sum(vs[i].x for i in f) / len(f), sum(vs[i].y for i in f) / len(f))
+        if not inside(c, boundary) or any(inside(c, h) for h in holes):
+            continue
+        a, b, d = (Vector(vs[i]) for i in f[:3])
+        if (b - a).cross(d - a) < 0:
+            f = f[::-1]
+        out_f.append(list(f))
+        mats.append(M[matfun(*c)])
+    G(group).add(out_v, out_f, mats)
+
+
+def build_ground():
+    holes = list(PLATFORMS.values()) + [ramp_poly(r) for r in RAMPS] + SEALED
+    r = random.Random("ground-z")
+    cache = {}
+
+    def z(x, y):
+        key = (round(x, 2), round(y, 2))
+        if key not in cache:
+            flat = (poly_dist(key, OUTLINE) < 0.6 or any(poly_dist(key, h) < 1.0 for h in holes) or
+                    any(a - 1.2 < x < b + 1.2 and c - 1.2 < y < d + 1.2 for a, b, c, d in FOOT))
+            cache[key] = GZ if flat else GZ + r.uniform(-0.045, 0.045)
+        return cache[key]
+
+    foot_polys = [[(a, c), (b, c), (b, d), (a, d)] for a, b, c, d in FOOT]
+    triangulated_top(OUTLINE, holes, 3.6, z, ground_material, "Ground-col", foot_polys)
+
+    for name, poly in PLATFORMS.items():
+        top = lambda x, y: HZ
+        mf = (lambda x, y: "path" if math.hypot(x, y - 9) < 6.5 else "grass") if name == "light" else \
+             (lambda x, y: "path" if 26 < y < 30 else "grass")
+        triangulated_top(poly, [], 3.6, top, mf, "Ground-col")
+        rock_skirt(poly, HZ, GZ - 0.3, out=0.45, step=2.5, key=name)
+
+    for i, rp in enumerate(RAMPS):
+        p0, p1, d, ln = rp
+        q1 = (p1[0] + d[0] * ln, p1[1] + d[1] * ln)
+        q0 = (p0[0] + d[0] * ln, p0[1] + d[1] * ln)
+        base = [(*p0, GZ - 0.3), (*p1, GZ - 0.3), (*q1, GZ - 0.3), (*q0, GZ - 0.3)]
+        top = [(*p0, HZ), (*p1, HZ), (*q1, GZ), (*q0, GZ)]
+        solid("Ramps-col", "path" if i == len(RAMPS) - 1 else "stone", base, top)
+        # side posts (decor)
+        for p in (p0, p1):
+            for k in (0.15, 0.5, 0.85):
+                x, y = p[0] + d[0] * ln * k, p[1] + d[1] * ln * k
+                frustum("Decor", "wood", x, y, HZ - (HZ - GZ) * k - 0.2, 0.11, 0.09, 0.55, 6)
+
+
+def rock_skirt(poly, z_top, z_bot, out, step, key):
+    """Faceted vertical cliff around a polygon; bulges outward only, below the rim."""
+    r = random.Random("skirt-" + key)
+    ring = []
+    for i in range(len(poly)):
+        a, b = Vector(poly[i]), Vector(poly[(i + 1) % len(poly)])
+        d = (b - a).normalized()
+        nrm = Vector((d.y, -d.x))  # outward for CCW
+        k = max(1, math.ceil((b - a).length / step))
+        for j in range(k):
+            ring.append((a.lerp(b, j / k), nrm, j == 0))
+    verts, faces, mats = [], [], []
+    n = len(ring)
+
+    def near_ramp(p):
+        return any(poly_dist((p.x, p.y), ramp_poly(rp)) < 0.9 for rp in RAMPS)
+
+    for p, nrm, corner in ring:
+        bulge = 0.0 if near_ramp(p) else out
+        m = p + nrm * r.uniform(0.3, 1.0) * bulge * (0.4 if corner else 1.0)
+        b = p + nrm * r.uniform(0.4, 1.0) * bulge
+        verts += [(p.x, p.y, z_top), (m.x, m.y, z_bot + (z_top - z_bot) * r.uniform(0.4, 0.7)), (b.x, b.y, z_bot)]
+    for i in range(n):
+        j = (i + 1) % n
+        for lv in range(2):
+            a, b, c, d = i * 3 + lv, i * 3 + lv + 1, j * 3 + lv + 1, j * 3 + lv
+            tris = [(a, b, c), (a, c, d)] if r.random() < 0.5 else [(a, b, d), (b, c, d)]
+            for t in tris:
+                faces.append(t)
+                mats.append(M["rock_dark" if r.random() < 0.3 else "rock"])
+    G("Cliffs-col" if key in PLATFORMS else "IslandSides").add(verts, faces, mats)
+
+
+# ------------------------------------------------------------------ landmark
+LX, LY = 0.0, 9.0
+
+
+def lighthouse():
+    z = HZ
+    frustum("Lighthouse-col", "stone", LX, LY, z, 3.7, 3.4, 1.2, 10)
+    z += 1.2
+    bands, H, R0, R1 = 5, 17.0, 2.9, 1.75
+    base = z
+    for i in range(bands):
+        ra, rb = R0 + (R1 - R0) * i / bands, R0 + (R1 - R0) * (i + 1) / bands
+        frustum("Lighthouse-col", "red" if i % 2 else "white", LX, LY, z + i * H / bands, ra, rb, H / bands, 10, False)
+    z += H
+    frustum("Landmark", "stone", LX, LY, z, R1, 2.6, 0.8)
+    z += 0.8
+    frustum("Landmark", "metal", LX, LY, z, 2.75, 2.75, 0.3)
+    z += 0.3
+    top = z
+    for i in range(10):
+        a = i * math.tau / 10
+        frustum("Landmark", "metal", LX + math.cos(a) * 2.55, LY + math.sin(a) * 2.55, z, 0.07, 0.07, 1.15, 4)
+    # rail ring
+    for i in range(10):
+        a, b = i * math.tau / 10, (i + 1) * math.tau / 10
+        m = (a + b) / 2
+        cbox("Landmark", "metal", LX + math.cos(m) * 2.43, LY + math.sin(m) * 2.43, z + 1.05,
+             0.14, 1.6, 0.12, m)
+    frustum("Landmark", "white", LX, LY, z, 1.5, 1.5, 0.55, 8)
+    z += 0.55
+    frustum("Landmark", "lamp", LX, LY, z, 1.32, 1.32, 2.2, 8)
+    for i in range(8):
+        a = i * math.tau / 8
+        frustum("Landmark", "metal", LX + math.cos(a) * 1.35, LY + math.sin(a) * 1.35, z, 0.08, 0.08, 2.2, 4)
+    z += 2.2
+    frustum("Landmark", "red", LX, LY, z, 1.85, 1.85, 0.22, 8)
+    z += 0.22
+    frustum("Landmark", "red", LX, LY, z, 1.8, 0.16, 1.65, 8)
+    z += 1.65
+    rock("Landmark", "metal", LX, LY, z + 0.15, 0.28, 0.28, 0.28, "finial", jitter=0.0)
+
+    def on_tower(mat, w, h, zz, ang, depth=0.3):
+        r = R0 + (R1 - R0) * ((zz + h / 2 - base) / H)
+        cbox("Landmark", mat, LX + math.cos(ang) * r * 0.955, LY + math.sin(ang) * r * 0.955, zz, depth, w, h, ang)
+
+    south = math.radians(-90 + 0)
+    on_tower("dark", 1.4, 2.4, base, south, 0.35)
+    for k, (h, a) in enumerate([(5.0, -54), (9.0, -126), (13.0, -90), (6.0, 90), (11.0, 54)]):
+        on_tower("dark", 0.65, 1.05, base + h, math.radians(a), 0.25)
+    return top
+
+
+# ------------------------------------------------------------------ spawn compounds
+def spawn_wall_piece(s, x, y0, y1, h=3.6, t=0.8):
+    box("Walls-col", "stone", s * x - t / 2, s * x + t / 2, y0, y1, GZ - 0.2, GZ + h)
+    box("Decor", "rock", s * x - t / 2 - 0.05, s * x + t / 2 + 0.05, y0 - 0.02, y1 + 0.02, GZ - 0.2, GZ + 0.55)
+    n = int((y1 - y0) // 1.6)
+    for i in range(n):  # crenels
+        if i % 2 == 0:
+            yy = y0 + (i + 0.5) * (y1 - y0) / n
+            box("Decor", "rock", s * x - t / 2 - 0.08, s * x + t / 2 + 0.08, yy - 0.55, yy + 0.55, GZ + h, GZ + h + 0.45)
+
+
+def spawn_compound(s):
+    team = "cyan" if s < 0 else "amber"
+    # main wall with three exits
+    for y0, y1 in ((-36.4, -24.5), (-19.0, -2.75), (2.75, 19.5), (25.0, 36.0)):
+        spawn_wall_piece(s, 38, y0, y1)
+    # baffles in front of every exit
+    for y0, y1 in ((-28.5, -15.5), (-7.0, 7.0), (15.5, 29.0)):
+        spawn_wall_piece(s, 33, y0, y1, h=3.6)
+        for yy in (y0 + 2.0, y1 - 2.0):
+            cover(s * 31.9, yy)
+        box("Decor", team, s * 33 - s * 0.47, s * 33 - s * 0.40, (y0 + y1) / 2 - 1.2, (y0 + y1) / 2 + 1.2,
+            GZ + 1.3, GZ + 2.2)
+    for y in (-30.0, -11.0, 11.0, 31.0):  # banners, both faces
+        for off in (-0.47, 0.40):
+            box("Decor", team, s * 38 + off, s * 38 + off + 0.07, y - 0.8, y + 0.8, GZ + 1.2, GZ + 3.2)
+    # cottage-style guard house against the back, solid
+    a, b = sorted((s * 49.55, s * 52.55))
+    SEALED.append([(a, -3.45), (b, -3.45), (b, 3.45), (a, 3.45)])
+    box("Buildings-col", "white", s * 49.5, s * 52.6, -3.5, 3.5, GZ - 0.2, GZ + 3.0)
+    gable_roof(s * 51.05, 0, GZ + 3.0, 3.1, 7.0, 1.6, "roof", 0.3)
+    for yy in (-1.8, 1.8):
+        box("Decor", team, s * 49.44, s * 49.5, yy - 0.5, yy + 0.5, GZ + 1.1, GZ + 2.2)
+    for y in (-27.5, 27.0):
+        frustum("Props-col", "metal", s * 46, y, GZ, 0.18, 0.12, 5.0, 6)
+        box("Decor", team, s * 46, s * 43.8, y - 0.04, y + 0.04, GZ + 3.6, GZ + 4.9)
+    crate_stack(s * 41.5, -29.0, s)
+    barrels(s * 42.0, 28.0, s)
+
+
+# ------------------------------------------------------------------ lanes
+def half(s):
+    cottage(s)
+    boat_shed(s)
+    spawn_compound(s)
+    k = lambda n: n  # same key on both halves -> mirrored rocks
+
+    # --- harbour lane (south)
+    crate_stack(s * 29.0, -22.5, s)
+    boat(s * 29.0, -31.5, math.pi / 2 - s * (math.pi / 2 - 0.15))
+    cover(s * 29.0, -29.6)
+    cover(s * 26.0, -33.4)
+    container(s * 11.5, -23.0, False, "red" if s < 0 else "blue", s)
+    container(s * 10.0, -32.0, True, "blue" if s < 0 else "red", s)
+    barrels(s * 17.0, -20.2, s)
+    crate(s * 5.0, -19.0)
+    crate(s * 5.0, -20.2)
+    cover(s * 6.2, -19.6)
+    low_wall(s * 33.0, -15.0, s * 27.5, -15.0, side=s)
+    low_wall(s * 20.0, -17.0, s * 13.0, -17.0, side=s, pts=2)
+
+    # --- village street (middle)
+    crate_stack(s * 29.0, -3.0, s)
+    barrels(s * 29.5, -10.0, s)
+    low_wall(s * 14.5, -8.0, s * 14.5, -13.0, side=s)
+    crate_stack(s * 13.5, -2.0, s)
+    low_wall(s * 24.0, -1.2, s * 19.0, -1.2, side=s)
+    crate(s * 7.0, -11.0, size=1.2)
+    crate(s * 7.0, -12.3, size=1.2, rot=0.15 * s)
+    cover(s * 8.4, -11.6)
+
+    # --- rocky ground between street and cliff
+    outcrop(s * 21.0, 9.0, k("mid"), s)
+    outcrop(s * 29.0, 14.0, k("mid2"), s, r=1.5, h=2.3)
+    low_wall(s * 26.0, 3.5, s * 26.0, 8.0, side=s)
+    low_wall(s * 17.5, 15.5, s * 12.5, 15.5, side=s)
+    boulder(s * 16.0, 2.8, k("b1"), s)
+    crate(s * 29.0, 2.5)
+    cover(s * 30.2, 2.5)
+    outcrop(s * 8.5, 19.5, k("gulch"), s, r=1.0, h=2.0, pts=False)
+    cover(s * 10.4, 19.5)
+    boulder(s * 25.0, 20.0, k("b2"), s, r=1.2)
+
+    # --- cliff path (north, raised)
+    outcrop(s * 13.0, 33.0, k("cliff"), s, z=HZ, r=1.8)
+    low_wall(s * 8.0, 23.8, s * 12.0, 23.8, z=HZ, side=s)
+    low_wall(s * 18.5, 23.8, s * 22.5, 23.8, z=HZ, side=s)
+    boulder(s * 19.0, 30.5, k("b3"), s, z=HZ)
+    low_wall(s * 5.0, 27.0, s * 5.0, 31.5, z=HZ, side=s, pts=2)
+    crate(s * 21.0, 35.5, HZ)
+    cover(s * 22.3, 35.5)
+
+    # --- lighthouse rock
+    low_wall(s * 9.3, 12.2, s * 9.3, 14.0, z=HZ, side=-s, pts=0)
+    crate(s * 6.3, 4.0, HZ, 1.15)
+    cover(s * 5.1, 4.0)
+    low_wall(s * 3.6, 1.6, s * 6.6, 1.6, z=HZ, side=s, pts=0)
+    cover(s * 5.0, 2.8)
+    low_wall(s * 5.8, 15.9, s * 2.2, 15.9, z=HZ, side=s, pts=0)
+    cover(s * 4.0, 14.7)
+    cover(s * 4.4, 9.0)
+
+
+def centre():
+    # plaza well
+    frustum("Props-col", "stone", 0, -12.0, GZ, 1.5, 1.4, 1.05, 10)
+    frustum("Decor", "dark", 0, -12.0, GZ + 1.05, 1.1, 1.1, 0.02, 10)
+    for sx in (-1.2, 1.2):
+        box("Props-col", "wood", sx - 0.1, sx + 0.1, -12.1, -11.9, GZ + 1.0, GZ + 3.0)
+    gable_roof(0, -12.0, GZ + 3.0, 2.7, 1.4, 0.8, "roof", 0.1)
+    for p in ((-2.3, -12.0), (2.3, -12.0), (0, -9.8), (0, -14.2)):
+        cover(*p)
+    # harbour centre: cargo stack
+    container(0.0, -27.5, True, "wood_light", 1, points=False)
+    container(0.0, -27.5, False, "red", 1, z=GZ + 2.5, points=False)
+    crate(-3.4, -26.9)
+    crate(3.4, -28.1)
+    for p in ((-4.6, -26.9), (4.6, -28.1), (0, -25.7), (0, -29.3)):
+        cover(*p)
+    # street screen: stacked cargo between the two plazas
+    crate_stack(0.0, -19.0)
+    # gulch behind the lighthouse rock
+    crate(0.0, 19.5, size=1.2)
+    cover(-1.3, 19.5)
+    cover(1.3, 19.5)
+    # cliff centre: standing stones
+    outcrop(0.0, 29.0, "centre", 1, z=HZ, r=1.6, h=2.8, pts=False)
+    for p in ((-3.0, 29.0), (3.6, 29.0), (0.0, 26.6), (0.0, 31.6)):
+        cover(*p)
+
+
+# ------------------------------------------------------------------ pier, sea, boundary, scenery
+PIER = (-3.0, 3.0, -46.0, -35.3)
+
+
+def pier():
+    x0, x1, y0, y1 = PIER
+    y = y0
+    i = 0
+    while y < y1 - 0.01:
+        yy = min(y + 0.9, y1)
+        box("Decor", "wood" if i % 3 == 0 else "wood_light", x0, x1, y, yy - 0.04, GZ - 0.18, GZ + 0.005)
+        y, i = yy, i + 1
+    box("Pier-colonly", "wood", x0, x1, y0, y1 + 0.3, GZ - 0.3, GZ)
+    for px in (x0 + 0.15, x1 - 0.15):
+        for py in (y0 + 0.2, y0 + 3.7, y0 + 7.2):
+            frustum("Decor", "wood", px, py, -1.5, 0.22, 0.2, 3.3, 7)
+    crate(-1.8, -43.5)
+    crate(-1.8, -42.3, size=1.0, rot=0.3)
+    crate_stack(1.6, -40.5, 1)
+    cover(-1.8, -44.8)
+    boat(-6.5, -42.0, math.pi / 2 + 0.08, "Scenery", z=-0.35, L=7.0, W=2.8, H=1.5, upturned=False, mat="red")
+    boat(7.0, -40.5, math.pi / 2 - 0.12, "Scenery", z=-0.35, L=6.0, W=2.4, H=1.3, upturned=False, mat="white")
+
+
+def boundary_path():
+    """Island outline with the pier spliced into its south edge."""
+    out = []
+    x0, x1, y0, _ = PIER
+    for i, a in enumerate(OUTLINE):
+        b = OUTLINE[(i + 1) % len(OUTLINE)]
+        out.append(a)
+        if a == (-10, -35.5) and b == (10, -35.5):
+            out += [(x0, -35.5), (x0, y0), (x1, y0), (x1, -35.5)]
+    return out
+
+
+def boundary():
+    path = boundary_path()
+    for i in range(len(path)):
+        a, b = Vector(path[i]), Vector(path[(i + 1) % len(path)])
+        d = (b - a).normalized()
+        nrm = Vector((d.y, -d.x))  # outward
+        a2, b2 = a - d * 0.05, b + d * 0.05
+        ring = lambda z: [(p.x, p.y, z) for p in (a2, b2, b2 + nrm * 0.5, a2 + nrm * 0.5)]
+        solid("Boundary-colonly", "dark", ring(-1.0), ring(12.0))
+
+
+def shoreline():
+    rock_skirt(OUTLINE, GZ, -1.6, out=2.2, step=3.0, key="island")
+    r = random.Random("shore")
+    path = OUTLINE
+    for i in range(len(path)):
+        a, b = Vector(path[i]), Vector(path[(i + 1) % len(path)])
+        d = (b - a).normalized()
+        nrm = Vector((d.y, -d.x))
+        for j in range(int((b - a).length // 4.5)):
+            p = a + d * (j * 4.5 + r.uniform(0.5, 3.5))
+            north = p.y > 30
+            size = r.uniform(1.8, 3.4) if north else r.uniform(0.5, 1.3)
+            q = p + nrm * (size + r.uniform(0.4, 2.0))
+            if abs(q.x) < 11 and q.y < -34:
+                continue  # keep the pier berth clear
+            tall = 1.7 if north else 0.8
+            rock("Scenery", "rock" if r.random() < 0.6 else "rock_dark", q.x, q.y, r.uniform(-0.2, 0.3) + (0.8 if north else 0),
+                 size, size, size * tall, "shore%d-%d" % (i, j))
+    # distant sea stacks and islets
+    for i, (x, y, rr, h) in enumerate([(-95, 55, 9, 14), (-70, 85, 5, 9), (30, 100, 14, 11), (105, 40, 7, 16),
+                                       (90, -70, 11, 8), (-100, -50, 8, 10), (-20, -110, 6, 6)]):
+        rock("Scenery", "rock_dark", x, y, 0, rr, rr, h, "far%d" % i, subdiv=2, jitter=0.18)
+        rock("Scenery", "rock", x + rr, y - rr * 0.4, -0.5, rr * 0.5, rr * 0.5, h * 0.4, "farb%d" % i)
+
+
+def sea():
+    bm = bmesh.new()
+    bmesh.ops.create_grid(bm, x_segments=44, y_segments=44, size=260)
+    r = random.Random("sea")
+    for v in bm.verts:
+        v.co.z = r.uniform(-0.18, 0.18)
+    bmesh.ops.triangulate(bm, faces=bm.faces[:])
+    G("Sea").add_bm(bm, M["sea"], recalc=False)
+
+
+def grass_tufts():
+    """Tiny flat decoration (no collision, below knee height)."""
+    r = random.Random("tufts")
+    placed = 0
+    while placed < 260:
+        x, y = r.uniform(-52, 52), r.uniform(-19, 36)
+        if not inside((x, y), OUTLINE) or ground_material(x, y) != "grass":
+            continue
+        if any(poly_dist((x, y), p) < 0.8 or inside((x, y), p) for p in
+               list(PLATFORMS.values()) + [ramp_poly(q) for q in RAMPS]):
+            continue
+        for k in range(3):
+            frustum("Decor", "grass", x + r.uniform(-0.25, 0.25), y + r.uniform(-0.25, 0.25), GZ - 0.05,
+                    0.09, 0.01, r.uniform(0.18, 0.34), 3, False)
+        placed += 1
+
+
+# ------------------------------------------------------------------ build
+for sgn in (-1, 1):  # footprints must exist before the ground is triangulated
+    half(sgn)
+centre()
+pier()
+build_ground()
+top_z = lighthouse()
+boundary()
+shoreline()
+sea()
+grass_tufts()
+
+coll = bpy.data.collections.new("Arena")
+scene.collection.children.link(coll)
+for name, g in GROUPS.items():
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(g.verts, [], g.faces)
+    used = list(dict.fromkeys(g.mats))
+    for m in used:
+        me.materials.append(m)
+    me.polygons.foreach_set("material_index", [used.index(m) for m in g.mats])
+    me.update()
+    coll.objects.link(bpy.data.objects.new(name, me))
+
+
+# ------------------------------------------------------------------ empties
+def bvh_of(pred):
+    verts, faces = [], []
+    for name, g in GROUPS.items():
+        if pred(name):
+            n = len(verts)
+            verts += g.verts
+            faces += [[i + n for i in f] for f in g.faces]
+    return BVHTree.FromPolygons(verts, faces)
+
+
+FLOOR = bvh_of(lambda n: n in ("Ground-col", "Ramps-col", "Pier-colonly"))
+SOLID = bvh_of(lambda n: n.endswith("-col") or n.endswith("-colonly"))
+DOWN = Vector((0, 0, -1))
+
+
+def floor_z(x, y):
+    hit = FLOOR.ray_cast(Vector((x, y, 20)), DOWN)[0]
+    return None if hit is None else hit.z
+
+
+def clear(x, y, z, radius=0.42):
+    """Capsule-ish free space check at a standing position."""
+    for h in (0.55, 0.9, 1.35):
+        if SOLID.find_nearest(Vector((x, y, z + h)), radius)[0] is not None:
+            return False
+    # nothing above the floor = not buried inside a closed prop
+    hit = SOLID.ray_cast(Vector((x, y, z + 1.8)), DOWN)[0]
+    return hit is not None and abs(hit.z - z) < 0.12
+
+
+def empty(name, loc, rot_z=0.0, size=0.6, kind="ARROWS"):
+    o = bpy.data.objects.new(name, None)
+    o.empty_display_type = kind
+    o.empty_display_size = size
+    o.location = loc
+    o.rotation_euler.z = rot_z
+    coll.objects.link(o)
+    return o
+
+
+SPAWNS = {0: [], 1: []}
+errors = []
+for team, s in ((0, -1), (1, 1)):
+    pts = [(x, y) for x in (42.5, 47.0) for y in (-21.0, -14.0, -7.0, 7.0, 14.0, 21.0)]
+    for i, (x, y) in enumerate(pts):
+        x *= s
+        z = floor_z(x, y)
+        name = "spawn_t%d_%02d" % (team, i + 1)
+        if z is None or not clear(x, y, z, 0.5):
+            errors.append("bad spawn %s %.1f %.1f" % (name, x, y))
+        # Forward = local +Y in Blender = -Z (Godot forward) after +Y-up export.
+        # Team 0 looks toward +X (rot -90 deg), team 1 toward -X.
+        empty(name, (x, y, z), math.radians(90 * s))
+        SPAWNS[team].append(Vector((x, y, z)))
+
+covers = []
+for x, y in COVER:
+    z = floor_z(x, y)
+    if z is None or not clear(x, y, z):
+        # nudge to the nearest free spot
+        for rad, ang in ((r, a) for r in (0.25, 0.5, 0.75) for a in range(0, 360, 30)):
+            nx, ny = x + rad * math.cos(math.radians(ang)), y + rad * math.sin(math.radians(ang))
+            nz = floor_z(nx, ny)
+            if nz is not None and clear(nx, ny, nz):
+                x, y, z = nx, ny, nz
+                break
+        else:
+            print("dropped cover point", round(x, 1), round(y, 1))
+            continue
+    if all((Vector((x, y, z)) - c).length > 0.9 for c in covers):
+        covers.append(Vector((x, y, z)))
+for i, c in enumerate(covers):
+    empty("cover_%02d" % (i + 1), c, 0.0, 0.3, "PLAIN_AXES")
+empty("lighthouse_top", (LX, LY - 2.4, top_z), math.pi, 1.0)
+empty("map_center", (0.0, -7.0, floor_z(0.0, -7.0)), 0.0, 1.0)
+
+
+# ------------------------------------------------------------------ verification
+def walk_check():
+    """0.4 m grid flood fill: a cheap stand-in for navmesh connectivity."""
+    step = 0.4
+    nodes = {}
+    for i in range(int(-56 / step), int(56 / step) + 1):
+        for j in range(int(-48 / step), int(40 / step) + 1):
+            x, y = i * step, j * step
+            z = floor_z(x, y)
+            if z is not None and clear(x, y, z, 0.38):
+                nodes[(i, j)] = z
+    near = lambda p: min(nodes, key=lambda k: (k[0] * step - p.x) ** 2 + (k[1] * step - p.y) ** 2 + (nodes[k] - p.z) ** 2)
+    start = near(SPAWNS[0][0])
+    seen, q = {start}, deque([start])
+    while q:
+        i, j = q.popleft()
+        for k in ((i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)):
+            if k in nodes and k not in seen and abs(nodes[k] - nodes[(i, j)]) <= 0.3:
+                seen.add(k)
+                q.append(k)
+    bad = [p for p in SPAWNS[0] + SPAWNS[1] + covers if near(p) not in seen]
+    print("walk grid: %d free cells, %d reachable (%.0f m2); unreachable points: %s" %
+          (len(nodes), len(seen), len(seen) * step * step, [tuple(round(v, 1) for v in p) for p in bad]))
+    outside = [k for k in seen if not inside((k[0] * step, k[1] * step), boundary_path())]
+    print("reachable cells outside boundary:", len(outside))
+    return nodes, seen, step
+
+
+def sees(a, b):
+    d = b - a
+    return SOLID.ray_cast(a, d.normalized(), d.length - 0.05)[0] is None
+
+
+def sight_check(nodes, seen, step):
+    eye = Vector((0, 0, 1.6))
+    n = sum(sees(a + eye, b + eye) for a in SPAWNS[0] for b in SPAWNS[1])
+    print("spawn-to-enemy-spawn sight lines:", n, "of", len(SPAWNS[0]) * len(SPAWNS[1]))
+    r = random.Random("los")
+    pts = [Vector((k[0] * step, k[1] * step, nodes[k])) + eye for k in r.sample(sorted(seen), 700)]
+    d = sorted((a - b).length for i, a in enumerate(pts) for b in pts[i + 1:] if sees(a, b))
+    print("visible pair distances: median %.0f m, p95 %.0f m, p99 %.0f m, max %.0f m" %
+          (d[len(d) // 2], d[int(len(d) * .95)], d[int(len(d) * .99)], d[-1]))
+    # enemy spawn visibility from positions outside the enemy compound
+    for team, s in ((0, -1), (1, 1)):
+        seers = [p for p in pts if p.x * s < 31 and any(sees(p, q + eye) for q in SPAWNS[team])]
+        print("team %d spawns visible from %d of %d sampled outside points (%d of them on high ground)" %
+              (team, len(seers), len(pts), sum(p.z > 3.5 for p in seers)))
+        if "--debug" in sys.argv:
+            print(sorted((round(p.x), round(p.y), round(p.z, 1)) for p in seers))
+
+
+nodes, seen, step = walk_check()
+sight_check(nodes, seen, step)
+for e in errors:
+    print("ERROR", e)
+tris = sum(len(p.vertices) - 2 for o in coll.objects if o.type == "MESH" for p in o.data.polygons)
+vis = sum(len(p.vertices) - 2 for o in coll.objects if o.type == "MESH" and not o.name.endswith("-colonly")
+          for p in o.data.polygons)
+print("triangles total %d, visual %d; spawns %d/%d cover %d" % (tris, vis, len(SPAWNS[0]), len(SPAWNS[1]), len(covers)))
+for o in coll.objects:
+    if o.type == "MESH":
+        print("  %-20s %6d tris" % (o.name, sum(len(p.vertices) - 2 for p in o.data.polygons)))
+
+
+# ------------------------------------------------------------------ export, save, render
+(ROOT / "exports").mkdir(exist_ok=True)
+GODOT_MAPS.mkdir(parents=True, exist_ok=True)
+glb = ROOT / "exports/arena.glb"
+bpy.ops.export_scene.gltf(filepath=str(glb), export_format="GLB", export_yup=True, export_cameras=False,
+                          export_lights=False, export_apply=True, export_animations=False, use_selection=False)
+shutil.copy(glb, GODOT_MAPS / "arena.glb")
+
+for o in coll.objects:
+    if o.name.endswith("-colonly"):
+        o.hide_render = True
+        o.hide_set(True)
+
+sun_d = bpy.data.lights.new("Sun", "SUN")
+sun_d.energy, sun_d.color, sun_d.angle = 3.2, (1.0, 0.93, 0.82), math.radians(1.0)
+sun = bpy.data.objects.new("Sun", sun_d)
+sun.rotation_euler = (math.radians(48), 0, math.radians(32))
+scene.collection.objects.link(sun)
+world = bpy.data.worlds.new("World")
+scene.world = world
+world.use_nodes = True
+bg = next(n for n in world.node_tree.nodes if n.type == "BACKGROUND")
+bg.inputs["Color"].default_value = (0.45, 0.68, 0.90, 1.0)
+bg.inputs["Strength"].default_value = 0.75
+cam_d = bpy.data.cameras.new("Camera")
+cam = bpy.data.objects.new("Camera", cam_d)
+scene.collection.objects.link(cam)
+scene.camera = cam
+scene.render.engine = "BLENDER_EEVEE"
+scene.render.resolution_x, scene.render.resolution_y = 1280, 720
+scene.view_settings.view_transform = "Standard"
+bpy.ops.wm.save_as_mainfile(filepath=str(ROOT / "scenes/arena.blend"))
+
+
+def shot(name, loc, target, lens=35, ortho=None):
+    cam_d.type = "ORTHO" if ortho else "PERSP"
+    if ortho:
+        cam_d.ortho_scale = ortho
+    cam_d.lens = lens
+    cam_d.clip_end = 1000
+    cam.location = loc
+    cam.rotation_euler = (Vector(target) - Vector(loc)).to_track_quat("-Z", "Y").to_euler()
+    scene.render.filepath = str(ROOT / "renders" / ("arena_%s.png" % name))
+    bpy.ops.render.render(write_still=True)
+
+
+if "--no-render" not in sys.argv:
+    shot("top", (0, -4, 150), (0, -3.999, 0), ortho=158)
+    shot("overview", (-62, -92, 64), (2, -2, 2), 40)
+    shot("east", (75, 45, 42), (0, -2, 3), 35)
+    shot("harbour", (-30, -55, 16), (0, -18, 2), 30)
+    shot("eye_street", (-25.5, -3.2, GZ + 1.65), (0, -3.0, 3.0), 20)
+    shot("eye_harbour", (-28, -18, GZ + 1.65), (0, -26, 2.0), 20)
+    shot("eye_cliff", (-22, 27.5, HZ + 1.65), (0, 25, 3.5), 20)
+    shot("eye_spawn", (-47, -14, GZ + 1.65), (-33, -2, 2.0), 18)
