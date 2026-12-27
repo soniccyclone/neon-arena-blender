@@ -16,6 +16,8 @@ Pose keys (all tuples of floats, so any two poses can be interpolated):
   fr/fl      foot: ball x,y, clearance, yaw, pitch(+ = heel up), toe bend     kr/kl knee poles
   lgrip      left-hand grip on the weapon: centre, finger dir, thumb dir, all in weapon space
   cr/cl      finger curl 0..1, thumb 0..1, index 0..1
+  tumble     (optional) turn (deg, + = head over heels forwards), lean onto the right shoulder (deg): the
+             solved pose is turned as one piece and then set down on the ground
 """
 import bpy, json, math, os, struct
 from pathlib import Path
@@ -160,7 +162,24 @@ class Rig:
                 break
             p = add(p, pel=(0, 0, -low / self.k))
             M = self.solve_once(p)
+        if "tumble" in p:
+            self.tumble(p)
         return M
+
+    def tumble(self, p):
+        M, k = self.M, self.k
+        turn, lean = p["tumble"]
+        mid = (M["pelvis"].translation + M["spine_03"].translation + M["calf_l"].translation + M["calf_r"].translation) / 4
+        T = Matrix.Translation(mid) @ (rot(turn) @ rot(0, -lean)).to_4x4() @ Matrix.Translation(-mid)
+        low = min((T @ M[n] @ Vector(off)).z - r * k for n, off, r in BULK for n in ([n] if n in M else [n + "_l", n + "_r"]))
+        for s in ("_l", "_r"):
+            for n, y in (("foot", 0.072 * k), ("ball", -0.195 * k)):
+                sole = self.rest[n + s].inverted() @ Vector((self.h(n + s).x, y, 0))
+                low = min(low, (T @ M[n + s] @ sole).z)
+        T = Matrix.Translation((0, 0, -low)) @ T
+        for n in M:
+            if n != "root":
+                M[n] = T @ M[n]
 
     def solve_once(self, p):
         k, M = self.k, {}
@@ -286,6 +305,12 @@ class Rig:
         par = self.parent[n]
         base = self.M[par] @ self.L[n] if par else self.L[n]
         return base.inverted() @ self.M[n]
+
+
+# What touches the ground in a tumble: bone, point in its space, radius.
+BULK = [("head", (0, 0.10, 0), 0.13), ("neck_01", (0, 0, 0), 0.08), ("spine_03", (0, 0.05, 0), 0.15), ("spine_02", (0, 0, 0), 0.14),
+        ("pelvis", (0, 0, 0), 0.14), ("upperarm", (0, 0, 0), 0.09), ("lowerarm", (0, 0, 0), 0.05), ("hand", (0, 0.05, 0), 0.06),
+        ("calf", (0, 0, 0), 0.068)]
 
 
 # -------------------------------------------------------------------- poses
@@ -418,6 +443,25 @@ def slide(f, n):
     return p
 
 
+def roll(f, n):
+    """Forward roll over the right shoulder, gun held across the body. The game sets the position in the
+    clip from the progress of the dodge, and plays it backwards for a roll to the rear."""
+    ready = mix(CROUCH, headrel=1, look=(-20, 0, 26), tumble=(0.0, 0.0))
+    across = (-0.17, -0.25, 1.17, 72, 0, 0)               # gun along the axis of the roll, so it stays off the ground
+    keys = [(0, {}),
+            (2, dict(tumble=(34.0, 8.0), pel=(0, 0.02, -0.55), pelr=(12, 0, 0), spn=(40, 0, -14), look=(24, 0, 8),
+                     w=(-0.16, -0.30, 1.22, 44, -8, 0))),
+            (4, dict(tumble=(92.0, 24.0), pel=(0, 0.10, -0.60), pelr=(18, 0, 0), spn=(64, 0, 0), look=(36, 0, 0), w=across,
+                     fl=(0.11, -0.12, 0.10, 6, 24, 0), fr=(-0.12, -0.06, 0.10, -10, 26, 0), kl=(0.1, -1, 0.5), kr=(-0.1, -1, 0.5))),
+            (8, dict(tumble=(210.0, 18.0))),
+            (11, dict(tumble=(300.0, 6.0), spn=(52, 0, 0), look=(24, 0, 0), fl=(0.12, -0.24, 0.05, 6, 6, 0),
+                      fr=(-0.13, -0.04, 0.06, -14, 24, 10))),
+            (13, dict(tumble=(348.0, 0.0), pel=(0, 0.08, -0.62), pelr=(8, 0, 0), spn=(34, 0, -18), look=(-4, 0, 16),
+                      w=(-0.14, -0.30, 1.30, 26, 4, 0), fl=CROUCH["fl"], fr=CROUCH["fr"], kl=CROUCH["kl"], kr=CROUCH["kr"])),
+            (n, dict(ready, tumble=(360.0, 0.0)))]
+    return seq(ready, keys, f)
+
+
 def jump(f, n):
     s = math.sin(2 * math.pi * f / n)
     p = add(RIFLE, pelr=(4, 0, 0), spn=(5, 0, 0), w=(0, 0, 0.012 + 0.004 * s, 0, 0.6 * s, 0))
@@ -536,6 +580,7 @@ ANIMS = {
     "crouch_walk": (crouch_walk, 28, True, False, "smg"),
     "jump": (jump, 20, True, False, "smg"),
     "slide": (slide, 20, True, False, "smg"),
+    "roll": (roll, 15, False, False, "smg"),
     "hold_rifle": (hold(RIFLE), 60, True, True, "smg"),
     "hold_pistol": (hold(PISTOL), 60, True, True, "pistol"),
     "hold_melee": (hold(KATANA), 60, True, True, "katana"),
