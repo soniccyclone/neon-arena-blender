@@ -61,5 +61,12 @@ conversation held in this workspace, not only the first one.
   listed in `.ledger-scrub` in the game repo, which is not committed. Keep it that way.
 - After regenerating, check `git diff --stat docs/LEDGER.md`: earlier sessions should be unchanged
   and the new material appended. Scan the new part for personal details before committing.
+- The ledger also tracks token usage, so the cost of the whole project can be read off at the
+  end. `tools/make_ledger.py` writes a "Token usage" table at the top of the ledger: tokens per
+  model for every session, main conversation and subagents, counted from the transcripts, plus
+  the `ccusage` tool's cost estimate when it is installed. Keep that table in every regeneration,
+  and never type usage figures in by hand. When reporting usage or cost to the user, take the
+  numbers from that table or from `ccusage`, and say that the cost is an estimate at API list
+  prices, not a bill.
 - Never hand-edit the ledger, and never leave a conversation out because it went badly; mistakes
   and corrections are part of what it is for.
