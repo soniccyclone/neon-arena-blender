@@ -75,8 +75,13 @@ movement, combat or controls, and offer possible limits as options instead of bu
 
 ## Publishing
 
-- The browser build is republished with `tools/deploy_web.sh` in the game repo.
-  Only run it when asked.
+- Releases are made by the `Release` workflow in the game repo, started by hand only:
+  `gh workflow run release.yml` (in the game repo), or the "Run workflow" button on its Actions
+  page. It runs the tests, publishes the browser build to GitHub Pages and creates a GitHub
+  release with Windows, Linux and macOS downloads. Options: `-f web=false`, `-f downloads=false`,
+  `-f tag=v0.2`, `-f tests=false`. It builds what is pushed, so push first.
+- `tools/deploy_web.sh` still republishes only the browser build from the local checkout.
+- Only run either when asked.
 
 ## The build ledger
 
