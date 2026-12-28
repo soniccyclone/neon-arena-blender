@@ -479,21 +479,23 @@ def fire(base, back, pitch, lean):
 
 
 def melee_swing(f, n):
+    """Wide two-handed cut from over the right shoulder down across the front to the left hip. The game
+    lands the hit 0.09 s in, so the wind-up is two frames and the blade crosses the front on the third."""
     kat = KATANA["w"]
     keys = [(0, {}),
-            # wind-up: hilt beside the right ear, blade laid back over the shoulder
-            (4, dict(w=(-0.20, -0.15, 1.66, 10, -128, 0), spn=(-5, -3, -38), clr=(0, 14), cll=(26, 10), look=(2, 0, -3),
-                     er=(-1, 0.35, -0.25), el=(0.5, -0.8, -0.4))),
-            (6, dict(w=(-0.10, -0.40, 1.60, 14, -62, 22), spn=(6, 0, -14), clr=(14, 10), cll=(16, 6), er=(-1, 0.1, -0.5),
-                     el=(0.8, -0.1, -0.5))),
-            (7, dict(w=(0.02, -0.46, 1.38, 26, -8, 38), spn=(13, 3, 6), clr=(20, 2), cll=(8, 0), look=(5, 0, 2),
-                     er=(-1, 0.1, -0.6), el=(0.9, 0.2, -0.5))),
-            (8, dict(w=(0.13, -0.38, 1.15, 44, 34, 48), spn=(17, 5, 22), clr=(24, -4), cll=(2, 0), er=(-0.8, -0.2, -0.6),
+            # wind-up: chest turned to the right, blade out over the right shoulder
+            (2, dict(w=(-0.24, -0.26, 1.56, -70, -48, 40), spn=(-2, -4, -48), clr=(2, 12), cll=(28, 10), look=(3, 0, -4),
+                     er=(-1, 0.3, -0.4), el=(0.5, -0.7, -0.5))),
+            (3, dict(w=(-0.02, -0.50, 1.42, -8, -6, 55), spn=(8, 0, -8), clr=(18, 6), cll=(16, 4), er=(-1, 0.1, -0.6),
+                     el=(0.8, -0.1, -0.6))),
+            (4, dict(w=(0.17, -0.42, 1.24, 52, 18, 58), spn=(14, 4, 22), clr=(26, -2), cll=(4, 0), er=(-0.8, -0.2, -0.6),
                      el=(0.8, 0.5, -0.3))),
-            (10, dict(w=(0.18, -0.28, 1.04, 66, 48, 54), spn=(17, 5, 30), clr=(24, -5), look=(5, 0, 3))),
-            (12, dict(w=(0.06, -0.42, 1.12, 40, 0, 30), spn=(11, 2, 8), clr=(18, 0), cll=(10, 0))),
-            (14, dict(w=kat, spn=KATANA["spn"], clr=KATANA["clr"], cll=KATANA["cll"], look=KATANA["look"], er=KATANA["er"],
-                      el=KATANA["el"]))]
+            # follow-through: blade out to the left, held long enough to be read
+            (6, dict(w=(0.24, -0.27, 1.12, 98, 24, 60), spn=(15, 5, 38), clr=(28, -5), cll=(-2, 0), look=(5, 0, 4))),
+            (8, dict(w=(0.24, -0.25, 1.11, 104, 25, 60))),
+            (11, dict(w=(0.05, -0.38, 1.20, 50, -16, 26), spn=(9, 2, 6), clr=(16, 0), cll=(10, 0))),
+            (n, dict(w=kat, spn=KATANA["spn"], clr=KATANA["clr"], cll=KATANA["cll"], look=KATANA["look"], er=KATANA["er"],
+                     el=KATANA["el"]))]
     return mix(seq(KATANA, keys, f), anchor=0)
 
 
