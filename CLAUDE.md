@@ -25,6 +25,26 @@
 - Trivial edits (one-line fixes, docs tweaks, commits) are fine inline.
 - Commit or push only when asked.
 
+## Design taste
+
+The owner's preferences for how the game should play. Start from these when briefing work on
+movement, combat or controls, and offer possible limits as options instead of building them in.
+
+- High skill ceiling, few restrictions. Movement options should combine: dodge in the air, out of
+  a slide, into another dodge; jump out of a roll; aim while jumping or sliding.
+- Limit abilities with stamina, not with cooldowns or "ground only" rules. A tiny cooldown is
+  acceptable only to stop accidental spam.
+- Bunny hopping and carried momentum are loved. Nothing may slow air movement or lower the
+  horizontal speed cap as a side effect.
+- Input is tight. An action starts on the tick its key is pressed. No input buffering unless asked
+  for; if a buffer seems needed, make it one tunable value where 0 turns it off, and flag it.
+- Keys stay close to WASD, and existing bindings are not moved.
+- Aiming must never hide the target: sights and reticles leave the aim point clear.
+- The look is GameCube era, on purpose (see `docs/ART_STYLE.md` in the game repo). Performance on
+  weak hardware matters more than modern effects.
+- The owner dislikes long-lived game windows on the desktop and benchmarking for its own sake:
+  keep windowed runs under about 15 seconds and prefer headless checks.
+
 ## Tests
 
 - The game's test suite must stay green:
@@ -51,20 +71,25 @@ These two repos are meant as an open example of how this game was built with AI,
 conversation history is published in the game repo as `docs/LEDGER.md`. It must cover every
 conversation held in this workspace, not only the first one.
 
-- Whenever you push the game repo, first regenerate the ledger and include it in that push. Also
-  regenerate it whenever asked.
-- Regenerate it from every session of this workspace, not one file:
+- The ledger is additive: it only grows. Whenever you push the game repo, first update the ledger
+  and include it in that push. Also update it whenever asked.
+- Update it from every session of this workspace, not one file:
   `python3 tools/make_ledger.py ~/.claude/projects/<this workspace's project folder>`
   (run in the game repo; the project folder is named after this folder's path with `/` as `-`).
   If sessions were also run from the game repo's folder, pass that project folder as well.
+- The script keeps what the ledger already holds. A session whose transcript is gone from disk
+  (Claude Code deletes old transcripts) or has become shorter stays as written, and the script
+  refuses to write a ledger with fewer prompts than before. A conversation continued under a new
+  session id (a fork or resume, e.g. after switching accounts) stays part of the same session.
+  Per-session token figures live in `docs/ledger_sessions.json`; commit it with the ledger.
 - The script scrubs email addresses, the home path and internal ids. Other words to remove are
   listed in `.ledger-scrub` in the game repo, which is not committed. Keep it that way.
-- After regenerating, check `git diff --stat docs/LEDGER.md`: earlier sessions should be unchanged
+- After updating, check `git diff --stat docs/LEDGER.md`: earlier sessions should be unchanged
   and the new material appended. Scan the new part for personal details before committing.
 - The ledger also tracks token usage, so the cost of the whole project can be read off at the
   end. `tools/make_ledger.py` writes a "Token usage" table at the top of the ledger: tokens per
   model for every session, main conversation and subagents, counted from the transcripts, plus
-  the `ccusage` tool's cost estimate when it is installed. Keep that table in every regeneration,
+  the `ccusage` tool's cost estimate when it is installed. Keep that table in every update,
   and never type usage figures in by hand. When reporting usage or cost to the user, take the
   numbers from that table or from `ccusage`, and say that the cost is an estimate at API list
   prices, not a bill.
