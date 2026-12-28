@@ -735,6 +735,23 @@ def centre():
         cover(*p)
 
 
+# ------------------------------------------------------------------ weapon pickups
+# Both on the centre line, so equally far from the two teams, and on flat raised ground (z = HZ exactly).
+PICKUPS = [(0.0, 24.6),   # cliff path, south of the standing stones
+           (0.0, 3.1)]    # lighthouse rock, top of the front ramp
+
+
+def pickup_pads():
+    """A thin plate under every pickup. Drawn only: no collision, so walking and the navmesh do not change."""
+    for x, y in PICKUPS:
+        ring = lambda r, z: [(x + r * math.cos((i + 0.5) * math.tau / 8), y + r * math.sin((i + 0.5) * math.tau / 8), z)
+                             for i in range(8)]
+        steps = [ring(0.80, HZ), ring(0.72, HZ + 0.035), ring(0.60, HZ + 0.035), ring(0.52, HZ + 0.035)]
+        for (a, b), mat in zip(zip(steps, steps[1:]), ("metal", "metal", "lamp")):
+            G("PickupPads").add(a + b, [(i, (i + 1) % 8, (i + 1) % 8 + 8, i + 8) for i in range(8)], look(mat))
+        G("PickupPads").add(steps[-1], [tuple(range(8))], look("metal"))
+
+
 # ------------------------------------------------------------------ pier, sea, boundary, scenery
 PIER = (-3.0, 3.0, -46.0, -35.3)
 
@@ -847,6 +864,7 @@ boundary()
 shoreline()
 sea()
 grass_tufts()
+pickup_pads()
 
 coll = bpy.data.collections.new("Arena")
 scene.collection.children.link(coll)
@@ -904,6 +922,7 @@ def empty(name, loc, rot_z=0.0, size=0.6, kind="ARROWS"):
 
 
 SPAWNS = {0: [], 1: []}
+PICKUP_SPOTS = []
 errors = []
 for team, s in ((0, -1), (1, 1)):
     pts = [(x, y) for x in (42.5, 47.0) for y in (-21.0, -14.0, -7.0, 7.0, 14.0, 21.0)]
@@ -936,6 +955,13 @@ for x, y in COVER:
         covers.append(Vector((x, y, z)))
 for i, c in enumerate(covers):
     empty("cover_%02d" % (i + 1), c, 0.0, 0.3, "PLAIN_AXES")
+for i, (x, y) in enumerate(PICKUPS):
+    z = floor_z(x, y)
+    if z is None or not clear(x, y, z, 0.5):
+        errors.append("bad pickup %d %.1f %.1f" % (i + 1, x, y))
+    # Forward is meaningless here; +Y (Godot -Z) like the cover points.
+    empty("pickup_%02d" % (i + 1), (x, y, z), 0.0, 0.5, "PLAIN_AXES")
+    PICKUP_SPOTS.append(Vector((x, y, z)))
 empty("lighthouse_top", (LX, LY - 2.4, top_z), math.pi, 1.0)
 empty("map_center", (0.0, -7.0, floor_z(0.0, -7.0)), 0.0, 1.0)
 
@@ -960,7 +986,7 @@ def walk_check():
             if k in nodes and k not in seen and abs(nodes[k] - nodes[(i, j)]) <= 0.3:
                 seen.add(k)
                 q.append(k)
-    bad = [p for p in SPAWNS[0] + SPAWNS[1] + covers if near(p) not in seen]
+    bad = [p for p in SPAWNS[0] + SPAWNS[1] + covers + PICKUP_SPOTS if near(p) not in seen]
     print("walk grid: %d free cells, %d reachable (%.0f m2); unreachable points: %s" %
           (len(nodes), len(seen), len(seen) * step * step, [tuple(round(v, 1) for v in p) for p in bad]))
     outside = [k for k in seen if not inside((k[0] * step, k[1] * step), boundary_path())]
@@ -999,6 +1025,7 @@ DETAIL = {
     "Props": (2.6, 0.7, 0.12, 60), "Rocks": (2.5, 0.7, 0.14, 80), "Boats": (2.6, 0.7, 0.14, 40),
     "Roofs": (3.2, 0.9, 0.12, 30), "Decor": (6.0, 1.4, 0.24, 50), "Landmark": (3.0, 0.8, 0.2, 60),
     "IslandSides": (4.5, 1.6, 0.16, 80), "Scenery": (14.0, 1.6, 0.18, 80), "Sea": (99.0, 99.0, 9.0, 30),
+    "PickupPads": (6.0, 6.0, 9.0, 30),
 }
 
 
@@ -1127,7 +1154,7 @@ print("spawns %d/%d cover %d" % (len(SPAWNS[0]), len(SPAWNS[1]), len(covers)))
 
 occ_v, occ_t = [], []
 for name, g in GROUPS.items():
-    if not name.endswith("-colonly") and name != "Sea":
+    if not name.endswith("-colonly") and name not in ("Sea", "PickupPads"):  # pads are too thin to shade the ground
         occ_t += [[i + len(occ_v) for i in t] for t, _ in triangles_of(name)]
         occ_v += [tuple(v) for v in g.verts]
 light = bake.Light(occ_v, occ_t)

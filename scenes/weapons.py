@@ -1,4 +1,4 @@
-"""Builds the arena weapons (katana, pistol, smg) and exports one GLB each.
+"""Builds the arena weapons (katana, pistol, smg, sniper) and exports one GLB each.
 
     blender -b --python scenes/weapons.py
 
@@ -17,6 +17,7 @@ def game_dir():
 
 OUT_DIR = str(game_dir() / "assets/weapons")
 ARMOR, GRIP, GLOW = 0, 1, 2
+SCOPE_Z = 0.164  # sniper scope axis above the grip
 
 
 def material(name, rgb, rough, metal, emit=0.0):
@@ -75,16 +76,18 @@ class Kit:
     def box(self, y0, y1, z0, z1, hw, mat=ARMOR, bevel=0.003, x=0.0):
         self.plate([(y0, z0), (y1, z0), (y1, z1), (y0, z1)], hw, mat, bevel, x)
 
-    def loft(self, rings, seg=10, mat=ARMOR, mats=None):
-        """rings = [(y, z_centre, radius_x, radius_z)]; mats = material per ring gap."""
+    def loft(self, rings, seg=10, mat=ARMOR, mats=None, tube=False):
+        """rings = [(y, z_centre, radius_x, radius_z)]; mats = material per ring gap.
+        tube: the last ring joins the first instead of capping both ends, which leaves a hole along Y."""
         p = bmesh.new()
         rows = [[p.verts.new((rx * math.cos(2 * math.pi * i / seg), y, z + rz * math.sin(2 * math.pi * i / seg)))
                  for i in range(seg)] for y, z, rx, rz in rings]
-        for j in range(len(rows) - 1):
+        for j in range(len(rows) if tube else len(rows) - 1):
+            nxt = rows[(j + 1) % len(rows)]
             for i in range(seg):
-                f = p.faces.new((rows[j][i], rows[j][(i + 1) % seg], rows[j + 1][(i + 1) % seg], rows[j + 1][i]))
+                f = p.faces.new((rows[j][i], rows[j][(i + 1) % seg], nxt[(i + 1) % seg], nxt[i]))
                 f.material_index = mats[j] if mats else mat
-        for r, k in ((rows[0], 0), (rows[-1], -1)):
+        for r, k in () if tube else ((rows[0], 0), (rows[-1], -1)):
             p.faces.new(r).material_index = mats[k] if mats else mat
         bmesh.ops.recalc_face_normals(p, faces=p.faces)
         self.merge(p, None)
@@ -167,6 +170,59 @@ def build_pistol():
     return k.finish("pistol", "muzzle", (0, -0.158, 0.058))
 
 
+def build_sniper():
+    """Long rifle. The grips sit where the smg's do, so the same hold animation fits. The scope is an open tube
+    along Y at z = SCOPE_Z; assets/weapons/README.md in the game lists its measurements."""
+    k = Kit()
+    k.plate([(0.080, 0.050), (0.080, 0.092), (0.060, 0.104), (-0.175, 0.104), (-0.205, 0.092), (-0.205, 0.045), (-0.07, 0.036),
+             (0.05, 0.036)], 0.020)                                         # receiver
+    k.plate([(-0.022, 0.040), (0.022, 0.040), (0.038, -0.066), (-0.004, -0.070)], 0.0135, GRIP, 0.004)
+    k.box(-0.082, -0.018, -0.006, -0.001, 0.005, ARMOR, 0)                  # trigger guard
+    k.box(-0.082, -0.076, -0.001, 0.040, 0.005, ARMOR, 0)
+    k.plate([(-0.036, 0.038), (-0.044, 0.038), (-0.050, 0.010), (-0.045, 0.010)], 0.003, GLOW, 0)
+    k.plate([(-0.094, 0.042), (-0.150, 0.042), (-0.154, -0.030), (-0.100, -0.036)], 0.013, ARMOR, 0.003)  # small box magazine
+    k.plate([(-0.100, -0.012), (-0.152, -0.007), (-0.1525, -0.015), (-0.1005, -0.020)], 0.0138, GLOW, 0)
+    # stock: a slab with a wedge-shaped opening, raised cheek rest, tall butt
+    k.plate([(0.072, 0.062), (0.072, 0.094), (0.105, 0.100), (0.255, 0.100), (0.255, 0.072)], 0.0125)
+    k.plate([(0.030, 0.036), (0.072, 0.060), (0.255, 0.006), (0.255, -0.028), (0.225, -0.028)], 0.0095, ARMOR, 0)
+    k.plate([(0.110, 0.100), (0.125, 0.116), (0.215, 0.116), (0.228, 0.100)], 0.0115, GRIP, 0)
+    k.plate([(0.250, -0.034), (0.250, 0.104), (0.264, 0.108), (0.272, 0.098), (0.266, 0.035), (0.274, -0.030), (0.264, -0.040)],
+            0.0155, GRIP)
+    # fore-end: deep keel for the left hand, then a tapering open shroud over the barrel
+    k.plate([(-0.200, 0.046), (-0.200, 0.090), (-0.460, 0.090), (-0.480, 0.080), (-0.470, 0.062), (-0.290, 0.044)], 0.0180)
+    k.plate([(-0.180, 0.048), (-0.192, -0.020), (-0.206, -0.030), (-0.226, -0.028), (-0.262, 0.016), (-0.325, 0.050)],
+            0.0125, GRIP, 0.004)
+    for y in (-0.310, -0.350, -0.390, -0.430):                              # lit vents, leaning forward
+        k.plate([(y, 0.060), (y - 0.012, 0.060), (y - 0.024, 0.082), (y - 0.012, 0.082)], 0.0186, GLOW, 0)
+    k.loft([(-0.470, 0.074, 0.0125, 0.0125), (-0.640, 0.074, 0.0105, 0.0105), (-0.640, 0.074, 0.0145, 0.0145),
+            (-0.646, 0.074, 0.0145, 0.0145), (-0.656, 0.074, 0.0145, 0.0145), (-0.662, 0.074, 0.0145, 0.0145),
+            (-0.662, 0.074, 0.0100, 0.0100), (-0.800, 0.074, 0.0095, 0.0095)], 8,
+           mats=[ARMOR, ARMOR, ARMOR, GLOW, ARMOR, ARMOR, ARMOR])           # barrel with one lit collar
+    # muzzle brake: wide and flat, so that it stays below the view through the scope
+    k.plate([(-0.785, 0.074), (-0.800, 0.088), (-0.850, 0.088), (-0.868, 0.082), (-0.868, 0.064), (-0.850, 0.056),
+             (-0.800, 0.056)], 0.0210)
+    for y in (-0.806, -0.830):
+        k.plate([(y, 0.062), (y - 0.010, 0.062), (y - 0.016, 0.082), (y - 0.006, 0.082)], 0.0216, GRIP, 0)
+    k.loft([(-0.866, 0.074, 0.0105, 0.0105), (-0.875, 0.074, 0.0105, 0.0105), (-0.875, 0.074, 0.0065, 0.0065),
+            (-0.862, 0.074, 0.0055, 0.0055)], 8, mats=[ARMOR, GLOW, GRIP, GRIP])
+    # scope: outside from the eyepiece forwards, then back along the inside
+    z = SCOPE_Z
+    out = [(0.050, 0.0245), (0.044, 0.0275), (0.006, 0.0275), (-0.016, 0.0225), (-0.130, 0.0225), (-0.165, 0.0340),
+           (-0.196, 0.0340), (-0.202, 0.0340), (-0.210, 0.0340)]
+    inn = [(-0.210, 0.0305), (-0.165, 0.0305), (-0.130, 0.0200), (0.050, 0.0215)]
+    k.loft([(y, z, r, r) for y, r in out + inn], 12, tube=True,
+           mats=[ARMOR, GRIP, ARMOR, ARMOR, ARMOR, ARMOR, GLOW, ARMOR, ARMOR, GRIP, GRIP, GRIP, ARMOR])
+    # mounts and turrets stop at 0.0212 from the axis: inside the tube's wall, clear of the hole
+    for y in (-0.030, -0.112):
+        k.plate([(y + 0.014, 0.102), (y + 0.008, z - 0.0212), (y - 0.008, z - 0.0212), (y - 0.014, 0.102)], 0.0095, ARMOR, 0)
+    k.box(-0.083, -0.059, z + 0.0212, z + 0.037, 0.0105, ARMOR, 0.003)      # turrets: top and left
+    k.box(-0.081, -0.061, z - 0.010, z + 0.010, 0.0064, ARMOR, 0, x=0.0276)
+    k.box(0.010, 0.026, 0.078, 0.088, 0.0130, ARMOR, 0, x=-0.0300)          # bolt handle, right side
+    k.plate([(0.066, 0.068), (0.066, 0.074), (-0.150, 0.074), (-0.170, 0.084), (-0.290, 0.084), (-0.290, 0.079), (-0.172, 0.079),
+             (-0.152, 0.068)], 0.0206, GLOW, 0)                             # side light line
+    return k.finish("sniper", "muzzle", (0, -0.875, 0.074))
+
+
 def build_katana():
     k = Kit()
     k.loft([(0.222, 0, 0.009, 0.012), (0.216, 0, 0.0155, 0.0195), (0.205, 0, 0.0155, 0.0195), (0.200, 0, 0.0155, 0.0195),
@@ -207,7 +263,7 @@ def build_katana():
     return k.finish("katana", "tip", (0, -0.785, 0.042))
 
 
-BUILDERS = {"katana": build_katana, "pistol": build_pistol, "smg": build_smg}
+BUILDERS = {"katana": build_katana, "pistol": build_pistol, "smg": build_smg, "sniper": build_sniper}
 
 
 def main():
