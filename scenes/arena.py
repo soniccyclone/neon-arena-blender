@@ -9,6 +9,10 @@ Gameplay geometry is mirrored in X. Ground is z = 1.0, sea z = 0, high ground z 
 The primitives below are the collision geometry and are exported untouched as `-colonly` meshes. The
 drawn meshes are made from them at the end: textured (arena_textures.py) and with the light baked into
 vertex colours (arena_bake.py). Changing the look must not change the primitives.
+
+Nothing is out of reach: whatever is drawn and bigger than a trim collides, so put it in a group ending in
+"-col" (drawn and solid) or, for decoration, in SOLID_DECOR. Plain "Decor" is for trims a few cm proud,
+things below knee height and things outside the boundary.
 """
 import bpy, bmesh, math, os, random, shutil, sys
 import numpy as np
@@ -135,6 +139,8 @@ class Group:
 
 
 GROUPS = {}
+# Drawn as part of "Decor", and collides (the game gets it as Decor/DecorBody).
+SOLID_DECOR = "Decor+solid"
 
 
 def G(name):
@@ -153,6 +159,9 @@ def solid(group, mat, pts_bottom, pts_top, cap_bottom=True):
     for i in range(n):
         j = (i + 1) % n
         bm.faces.new((b[i], b[j], t[j], t[i]))
+    if group == SOLID_DECOR:
+        G("Decor").add_bm(bm.copy(), look(mat))
+        group = "Decor-colonly"
     G(group).add_bm(bm, look(mat))
 
 
@@ -296,7 +305,7 @@ def boat(x, y, rot, group="Boats-col", z=GZ, L=5.5, W=2.2, H=1.45, upturned=True
     solid("Decor", "white", [wx(u * 1.03, v * 1.05, rim_z) for u, v in wide],
           [wx(u * 1.03, v * 1.05, rim_z + 0.16) for u, v in wide])
     if upturned:
-        solid("Decor", "wood", [wx(u, v, z + H - 0.02) for u, v in ((-L * 0.4, -0.08), (L * 0.36, -0.08), (L * 0.36, 0.08), (-L * 0.4, 0.08))],
+        solid(SOLID_DECOR, "wood", [wx(u, v, z + H - 0.02) for u, v in ((-L * 0.4, -0.08), (L * 0.36, -0.08), (L * 0.36, 0.08), (-L * 0.4, 0.08))],
               [wx(u, v, z + H + 0.14) for u, v in ((-L * 0.4, -0.08), (L * 0.36, -0.08), (L * 0.36, 0.08), (-L * 0.4, 0.08))])
     else:
         solid("Decor", "wood_light", [wx(u * 0.9, v * 0.82, z + H) for u, v in wide], [wx(u * 0.9, v * 0.82, z + H + 0.03) for u, v in wide])
@@ -333,7 +342,7 @@ def gable_roof(cx, cy, z, w, d, rise, mat, over=0.45):
     a, b = w / 2 + over, d / 2 + over
     vs = [(cx - a, cy - b, z), (cx + a, cy - b, z), (cx + a, cy + b, z), (cx - a, cy + b, z),
           (cx - a, cy, z + rise), (cx + a, cy, z + rise)]
-    G("Roofs").add(vs, [(0, 1, 5, 4), (2, 3, 4, 5), (3, 0, 4), (1, 2, 5), (3, 2, 1, 0)], M[mat])
+    G("Roofs-col").add(vs, [(0, 1, 5, 4), (2, 3, 4, 5), (3, 0, 4), (1, 2, 5), (3, 2, 1, 0)], M[mat])
 
 
 DOOR_W, DOOR_H = 1.9, 2.55
@@ -349,9 +358,9 @@ def cottage(s, cx=22.0, cy=-9.5, w=9.0, d=7.0):
     wall_run("plaster", "x", y0, x0 - 0.175, x1 + 0.175, [door(x - s * 1.5), win(x + s * 2.3)])
     wall_run("plaster", "y", x0, y0 + 0.175, y1 - 0.175, [door(cy + 0.6)])
     wall_run("plaster", "y", x1, y0 + 0.175, y1 - 0.175, [door(cy - 0.6)])
-    box("Roofs", "wood", x0, x1, y0, y1, GZ + 3.0, GZ + 3.15)  # ceiling, 3 m interior
+    box("Roofs-col", "wood", x0, x1, y0, y1, GZ + 3.0, GZ + 3.15)  # ceiling, 3 m interior
     gable_roof(x, cy, GZ + 3.15, w, d, 2.0, "roof")
-    box("Roofs", "stone", x + s * 2.6, x + s * 3.3, cy + 0.4, cy + 1.1, GZ + 3.6, GZ + 5.6)
+    box("Roofs-col", "stone", x + s * 2.6, x + s * 3.3, cy + 0.4, cy + 1.1, GZ + 3.6, GZ + 5.6)
     # furniture: a counter and a corner crate
     cbox("Props-col", "wood", x + s * 0.4, cy + 0.9, GZ, 1.8, 1.0, LOW)
     crate(x - s * 3.5, cy - 2.4, size=1.1)
@@ -367,7 +376,7 @@ def boat_shed(s, cx=21.0, cy=-27.0, w=9.0, d=7.0):
     wall_run("blue", "x", y0, x0, x1, [(x, 3.0, SILL, 2.3)])
     for xx in (x0 + 0.175, x1 - 0.175):  # both ends open: 3.6 m doorway
         wall_run("blue", "y", xx, y0 + 0.175, y1 - 0.175, [(cy, 3.6, 0.0, 2.7)])
-    box("Roofs", "wood", x0, x1, y0, y1, GZ + 3.0, GZ + 3.15)
+    box("Roofs-col", "wood", x0, x1, y0, y1, GZ + 3.0, GZ + 3.15)
     gable_roof(x, cy, GZ + 3.15, w, d, 1.5, "shingle")
     crate(x - s * 0.5, cy - 2.4)
     crate(x + s * 0.65, cy - 2.45, size=1.0, rot=0.2)
@@ -511,7 +520,7 @@ def build_ground():
         base = [(*p0, GZ - 0.3), (*p1, GZ - 0.3), (*q1, GZ - 0.3), (*q0, GZ - 0.3)]
         top = [(*p0, HZ), (*p1, HZ), (*q1, GZ), (*q0, GZ)]
         solid("Ramps-col", "path" if i == len(RAMPS) - 1 else "paving", base, top)
-        # side posts (decor)
+        # side posts: drawn only, by the owner's wish (nothing on a ramp may get in the way of movement)
         for p in (p0, p1):
             for k in (0.15, 0.5, 0.85):
                 x, y = p[0] + d[0] * ln * k, p[1] + d[1] * ln * k
@@ -566,36 +575,36 @@ def lighthouse():
         ra, rb = R0 + (R1 - R0) * i / bands, R0 + (R1 - R0) * (i + 1) / bands
         frustum("Lighthouse-col", M["stripes"].with_uv(("cyl", LX, LY, 5, base, 2 * H / bands)), LX, LY, z + i * H / bands, ra, rb, H / bands, 10, False)
     z += H
-    frustum("Landmark", "stone", LX, LY, z, R1, 2.6, 0.8)
+    frustum("Landmark-col", "stone", LX, LY, z, R1, 2.6, 0.8)
     z += 0.8
-    frustum("Landmark", "metal", LX, LY, z, 2.75, 2.75, 0.3)
+    frustum("Landmark-col", "metal", LX, LY, z, 2.75, 2.75, 0.3)
     z += 0.3
     top = z
     for i in range(10):
         a = i * math.tau / 10
-        frustum("Landmark", "metal", LX + math.cos(a) * 2.55, LY + math.sin(a) * 2.55, z, 0.07, 0.07, 1.15, 4)
+        frustum("Landmark-col", "metal", LX + math.cos(a) * 2.55, LY + math.sin(a) * 2.55, z, 0.07, 0.07, 1.15, 4)
     # rail ring
     for i in range(10):
         a, b = i * math.tau / 10, (i + 1) * math.tau / 10
         m = (a + b) / 2
-        cbox("Landmark", "metal", LX + math.cos(m) * 2.43, LY + math.sin(m) * 2.43, z + 1.05,
+        cbox("Landmark-col", "metal", LX + math.cos(m) * 2.43, LY + math.sin(m) * 2.43, z + 1.05,
              0.14, 1.6, 0.12, m)
-    frustum("Landmark", "plaster", LX, LY, z, 1.5, 1.5, 0.55, 8)
+    frustum("Landmark-col", "plaster", LX, LY, z, 1.5, 1.5, 0.55, 8)
     z += 0.55
-    frustum("Landmark", "lamp", LX, LY, z, 1.32, 1.32, 2.2, 8)
+    frustum("Landmark-col", "lamp", LX, LY, z, 1.32, 1.32, 2.2, 8)
     for i in range(8):
         a = i * math.tau / 8
-        frustum("Landmark", "metal", LX + math.cos(a) * 1.35, LY + math.sin(a) * 1.35, z, 0.08, 0.08, 2.2, 4)
+        frustum("Landmark-col", "metal", LX + math.cos(a) * 1.35, LY + math.sin(a) * 1.35, z, 0.08, 0.08, 2.2, 4)
     z += 2.2
-    frustum("Landmark", "roof", LX, LY, z, 1.85, 1.85, 0.22, 8)
+    frustum("Landmark-col", "roof", LX, LY, z, 1.85, 1.85, 0.22, 8)
     z += 0.22
-    frustum("Landmark", "roof", LX, LY, z, 1.8, 0.16, 1.65, 8)
+    frustum("Landmark-col", "roof", LX, LY, z, 1.8, 0.16, 1.65, 8)
     z += 1.65
-    rock("Landmark", "metal", LX, LY, z + 0.15, 0.28, 0.28, 0.28, "finial", jitter=0.0)
+    rock("Landmark-col", "metal", LX, LY, z + 0.15, 0.28, 0.28, 0.28, "finial", jitter=0.0)
 
     def on_tower(mat, w, h, zz, ang, depth=0.3):
         r = R0 + (R1 - R0) * ((zz + h / 2 - base) / H)
-        cbox("Landmark", mat, LX + math.cos(ang) * r * 0.955, LY + math.sin(ang) * r * 0.955, zz, depth, w, h, ang)
+        cbox("Landmark-col", mat, LX + math.cos(ang) * r * 0.955, LY + math.sin(ang) * r * 0.955, zz, depth, w, h, ang)
 
     south = math.radians(-90 + 0)
     on_tower("wood", 1.4, 2.4, base, south, 0.35)
@@ -612,7 +621,7 @@ def spawn_wall_piece(s, x, y0, y1, h=3.6, t=0.8):
     for i in range(n):  # crenels
         if i % 2 == 0:
             yy = y0 + (i + 0.5) * (y1 - y0) / n
-            box("Decor", "stone_dark", s * x - t / 2 - 0.08, s * x + t / 2 + 0.08, yy - 0.55, yy + 0.55, GZ + h, GZ + h + 0.45)
+            box(SOLID_DECOR, "stone_dark", s * x - t / 2 - 0.08, s * x + t / 2 + 0.08, yy - 0.55, yy + 0.55, GZ + h, GZ + h + 0.45)
 
 
 def spawn_compound(s):
@@ -639,7 +648,7 @@ def spawn_compound(s):
         box("Decor", team, s * 49.44, s * 49.5, yy - 0.5, yy + 0.5, GZ + 1.1, GZ + 2.2)
     for y in (-27.5, 27.0):
         frustum("Props-col", "metal", s * 46, y, GZ, 0.18, 0.12, 5.0, 6)
-        box("Decor", team, s * 46, s * 43.8, y - 0.04, y + 0.04, GZ + 3.6, GZ + 4.9)
+        box(SOLID_DECOR, team, s * 46, s * 43.8, y - 0.04, y + 0.04, GZ + 3.6, GZ + 4.9)
     crate_stack(s * 41.5, -29.0, s)
     barrels(s * 42.0, 28.0, s)
 
@@ -774,7 +783,7 @@ def pier():
     box("Pier-colonly", "wood", x0, x1, y0, y1 + 0.3, GZ - 0.3, GZ)
     for px in (x0 + 0.15, x1 - 0.15):
         for py in (y0 + 0.2, y0 + 3.7, y0 + 7.2):
-            frustum("Decor", "wood", px, py, -1.5, 0.22, 0.2, 3.3, 7)
+            frustum(SOLID_DECOR, "wood", px, py, -1.5, 0.22, 0.2, 3.3, 7)
     crate(-1.8, -43.5)
     crate(-1.8, -42.3, size=1.0, rot=0.3)
     crate_stack(1.6, -40.5, 1)
@@ -1165,11 +1174,12 @@ for name, g in GROUPS.items():
         occ_t += [[i + len(occ_v) for i in t] for t, _ in triangles_of(name)]
         occ_v += [tuple(v) for v in g.verts]
 light = bake.Light(occ_v, occ_t)
+drawn = {}
 for name in GROUPS:
     if name.endswith("-colonly"):
-        add_body(name)
+        add_body(name, drawn.get(name.removesuffix("-colonly")))  # "Decor-colonly" goes under "Decor"
     else:
-        ob = add_visual(name, light)
+        ob = drawn[name] = add_visual(name, light)
         if name.endswith("-col"):
             add_body(name, ob)
 print("drawn triangles:", sum(len(o.data.polygons) for o in coll.objects if o.type == "MESH" and not o.name.endswith("-colonly")))

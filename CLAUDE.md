@@ -34,6 +34,19 @@ movement, combat or controls, and offer possible limits as options instead of bu
   a slide, into another dodge; jump out of a roll; aim while jumping or sliding.
 - Limit abilities with stamina, not with cooldowns or "ground only" rules. A tiny cooldown is
   acceptable only to stop accidental spam.
+- Stamina pays for actions, never for speed. Sprinting on the ground drains it and a dodge spends a
+  set amount; nothing else uses it. Sliding, jumping, walking, speed and time in the air cost
+  nothing, and stamina refills while the player keeps playing normally.
+- Nothing on a map is "out of reach". Platforming and player freedom are loved: if a player can
+  jump their way to a spot, they may have it. Do not add blockers or limits to keep players off
+  geometry, apart from the edges of the playable world, and report newly reachable places as a
+  feature, not a risk.
+- So everything drawn on a map is solid. Roofs, chimneys, ledges, masts and other decoration get
+  colliders, however high up they are; a player who reaches one must be able to stand on it, never
+  fall through. Only tiny trims (window frames, floor decals)
+  and small ground clutter that would get in the way of movement (the short posts along ramps)
+  stay drawn-only. In the map
+  scripts that means putting geometry in a `-col` group unless there is a stated reason not to.
 - Bunny hopping and carried momentum are loved. Nothing may slow air movement or lower the
   horizontal speed cap as a side effect.
 - Input is tight. An action starts on the tick its key is pressed. No input buffering unless asked
