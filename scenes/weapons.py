@@ -1,9 +1,10 @@
-"""Builds the arena weapons (katana, pistol, smg, sniper) and exports one GLB each.
+"""Builds the arena weapons (katana, pistol, smg, sniper, hammer) and exports one GLB each.
 
     blender -b --python scenes/weapons.py
 
 Convention: object origin = right-hand grip point, barrel/blade along -Y, up = +Z, metres.
-Every weapon has one child empty: `muzzle` (guns) or `tip` (katana).
+Every weapon has one child empty: `muzzle` (guns) or `tip` (katana; on the hammer the middle of the
+striking face).
 """
 import bpy, bmesh, math, os
 from pathlib import Path
@@ -91,6 +92,26 @@ class Kit:
             p.faces.new(r).material_index = mats[k] if mats else mat
         bmesh.ops.recalc_face_normals(p, faces=p.faces)
         self.merge(p, None)
+
+    def drum(self, rings, mats, y=0.0):
+        """Square block with cut corners, stacked along Z: rings = [(z, half_x, half_y, corner cut)], mats per ring gap;
+        the ends are closed with the first and last material. The mirror image below z = 0 is added as well."""
+        for s in (1, -1):
+            p = bmesh.new()
+            rows = []
+            for z, hx, hy, c in rings:
+                sec = [(hx, hy - c), (hx - c, hy), (-hx + c, hy), (-hx, hy - c), (-hx, -hy + c), (-hx + c, -hy), (hx - c, -hy),
+                       (hx, -hy + c)]
+                rows.append([p.verts.new((a, y + b, s * z)) for a, b in sec])
+            for a, b, m in zip(rows, rows[1:], mats):
+                for i in range(8):
+                    f = p.faces.new((a[i], a[(i + 1) % 8], b[(i + 1) % 8], b[i]))
+                    f.material_index = m
+            p.faces.new(rows[-1]).material_index = mats[-1]
+            bmesh.ops.recalc_face_normals(p, faces=p.faces)
+            if s * (p.faces[:][-1].normal.z) < 0:                           # the open side is at z = 0
+                bmesh.ops.reverse_faces(p, faces=p.faces)
+            self.merge(p, None)
 
     def finish(self, name, empty, loc):
         bm = self.bm
@@ -263,7 +284,44 @@ def build_katana():
     return k.finish("katana", "tip", (0, -0.785, 0.042))
 
 
-BUILDERS = {"katana": build_katana, "pistol": build_pistol, "smg": build_smg, "sniper": build_sniper}
+HAMMER_Y, HAMMER_FACE = -0.62, 0.190  # middle of the head along the haft; its half height = striking face
+
+
+def build_hammer():
+    """Two-handed maul. The haft runs along Y, the head lies across it along Z with the same emitter on both ends;
+    -Z is the striking side (where the katana has its edge). The left hand goes to y = +0.28."""
+    k = Kit()
+    # haft, from the counterweight to the fork: two wrapped grips with a bare, lit stretch between them
+    k.loft([(0.420, 0, 0.016, 0.016), (0.410, 0, 0.027, 0.027), (0.385, 0, 0.027, 0.027), (0.375, 0, 0.027, 0.027),
+            (0.355, 0, 0.022, 0.022), (0.345, 0, 0.0150, 0.0165), (0.215, 0, 0.0150, 0.0165), (0.210, 0, 0.0185, 0.020),
+            (0.196, 0, 0.0185, 0.020), (0.190, 0, 0.0125, 0.0140), (0.090, 0, 0.0125, 0.0140), (0.084, 0, 0.0185, 0.020),
+            (0.070, 0, 0.0185, 0.020), (0.065, 0, 0.0150, 0.0165), (-0.075, 0, 0.0150, 0.0165), (-0.080, 0, 0.0200, 0.0220),
+            (-0.100, 0, 0.0200, 0.0220), (-0.106, 0, 0.0185, 0.0205), (-0.460, 0, 0.0205, 0.0225)], 8,
+           mats=[ARMOR, ARMOR, GLOW, ARMOR, ARMOR, GRIP, ARMOR, ARMOR, ARMOR, ARMOR, ARMOR, ARMOR, ARMOR, GRIP, ARMOR, ARMOR,
+                 ARMOR, ARMOR])
+    # power line up both sides of the haft into the fork
+    k.box(-0.450, -0.125, -0.0045, 0.0045, 0.0215, GLOW, 0)
+    # fork: a wedge that opens into two cheeks which hold the head left and right
+    k.plate([(-0.400, 0.022), (-0.400, -0.022), (-0.470, -0.046), (-0.512, -0.046), (-0.512, 0.046), (-0.470, 0.046)], 0.046,
+            ARMOR, 0.008)
+    for s in (1, -1):
+        k.plate([(-0.455, 0.020), (-0.455, -0.020), (-0.520, -0.042), (-0.690, -0.042), (-0.735, -0.018), (-0.735, 0.018),
+                 (-0.690, 0.042), (-0.520, 0.042)], 0.013, ARMOR, 0.005, x=s * 0.092)
+        k.plate([(-0.685, 0.0), (-0.640, 0.024), (-0.565, 0.024), (-0.610, 0.0), (-0.565, -0.024), (-0.640, -0.024)], 0.002,
+                GLOW, 0, x=s * 0.1055)                                      # lit arrow on each cheek
+    k.box(-0.505, -0.470, -0.030, 0.030, 0.095, ARMOR, 0.006)               # cross bar of the fork
+    # head: lit coil in the waist, then a block that widens towards an emitter sunk into each end
+    f = HAMMER_FACE
+    k.drum([(0.0, 0.070, 0.082, 0.028), (0.020, 0.070, 0.082, 0.028), (0.020, 0.080, 0.092, 0.028), (0.046, 0.080, 0.092, 0.028),
+            (0.062, 0.104, 0.116, 0.030), (0.118, 0.108, 0.120, 0.030), (0.118, 0.098, 0.110, 0.028), (0.132, 0.098, 0.110, 0.028),
+            (0.132, 0.112, 0.124, 0.032), (f - 0.010, 0.112, 0.124, 0.032), (f, 0.102, 0.114, 0.029), (f, 0.084, 0.096, 0.024),
+            (f - 0.016, 0.076, 0.088, 0.022), (f - 0.016, 0.046, 0.058, 0.016), (f - 0.002, 0.040, 0.052, 0.014)],
+           [GLOW, ARMOR, ARMOR, ARMOR, ARMOR, ARMOR, GLOW, ARMOR, ARMOR, ARMOR, ARMOR, GRIP, GLOW, ARMOR], y=HAMMER_Y)
+    return k.finish("hammer", "tip", (0, HAMMER_Y, -f))
+
+
+BUILDERS = {"katana": build_katana, "pistol": build_pistol, "smg": build_smg, "sniper": build_sniper,
+            "hammer": build_hammer}
 
 
 def main():

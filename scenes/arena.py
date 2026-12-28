@@ -736,20 +736,27 @@ def centre():
 
 
 # ------------------------------------------------------------------ weapon pickups
-# Both on the centre line, so equally far from the two teams, and on flat raised ground (z = HZ exactly).
+# All on the centre line, so equally far from the two teams. The first two are on flat raised ground (z = HZ exactly).
 PICKUPS = [(0.0, 24.6),   # cliff path, south of the standing stones
-           (0.0, 3.1)]    # lighthouse rock, top of the front ramp
+           (0.0, 3.1),    # lighthouse rock, top of the front ramp
+           (0.0, -32.0)]  # harbour quay, between the cargo stack and the pier
 
 
 def pickup_pads():
     """A thin plate under every pickup. Drawn only: no collision, so walking and the navmesh do not change."""
+    g = G("Ground-col")
+    ground = BVHTree.FromPolygons([Vector(v) for v in g.verts], g.faces)
     for x, y in PICKUPS:
         ring = lambda r, z: [(x + r * math.cos((i + 0.5) * math.tau / 8), y + r * math.sin((i + 0.5) * math.tau / 8), z)
                              for i in range(8)]
-        steps = [ring(0.80, HZ), ring(0.72, HZ + 0.035), ring(0.60, HZ + 0.035), ring(0.52, HZ + 0.035)]
+        # low ground is a few cm uneven: the plate lies on its highest point, the rim goes down to its lowest
+        hit = [ground.ray_cast(Vector(p), Vector((0, 0, -1)))[0].z for r in (0.8, 0.6, 0.3, 0.0) for p in ring(r, HZ + 1.0)]
+        lo, hi = (HZ, HZ) if min(hit) > HZ - 0.001 else (min(hit) - 0.01, max(hit))
+        steps = [ring(0.80, lo), ring(0.72, hi + 0.035), ring(0.60, hi + 0.035), ring(0.52, hi + 0.035)]
         for (a, b), mat in zip(zip(steps, steps[1:]), ("metal", "metal", "lamp")):
             G("PickupPads").add(a + b, [(i, (i + 1) % 8, (i + 1) % 8 + 8, i + 8) for i in range(8)], look(mat))
         G("PickupPads").add(steps[-1], [tuple(range(8))], look("metal"))
+        print("pickup pad (%.1f, %.1f): ground %.3f..%.3f, plate top %.3f" % (x, y, min(hit), max(hit), hi + 0.035))
 
 
 # ------------------------------------------------------------------ pier, sea, boundary, scenery

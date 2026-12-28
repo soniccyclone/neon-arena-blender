@@ -38,7 +38,7 @@ R = math.radians
 ATTACH_GUN = Matrix(((0, -1, 0), (0, 0, 1), (-1, 0, 0))).to_4x4()
 KATANA_TILT = 20.0
 ATTACH_KATANA = Matrix.Rotation(R(-KATANA_TILT), 4, "Z") @ Matrix(((0, 0, -1), (0, -1, 0), (-1, 0, 0))).to_4x4()
-ATTACH = {"smg": ATTACH_GUN, "pistol": ATTACH_GUN, "katana": ATTACH_KATANA}
+ATTACH = {"smg": ATTACH_GUN, "pistol": ATTACH_GUN, "katana": ATTACH_KATANA, "hammer": ATTACH_KATANA}
 FINGERS = ("index", "middle", "ring", "pinky")
 # Third person closes the hand like a mitten: only the first joint of each finger turns, by the whole
 # curl, so the other 20 finger bones need no tracks. First person poses all the joints itself.
@@ -314,7 +314,7 @@ BULK = [("head", (0, 0.10, 0), 0.13), ("neck_01", (0, 0, 0), 0.08), ("spine_03",
 
 
 # -------------------------------------------------------------------- poses
-HOLD_SPINE = {"smg": (7, 0, -28), "pistol": (5, 0, -6), "katana": (4, 0, -16)}
+HOLD_SPINE = {"smg": (7, 0, -28), "pistol": (5, 0, -6), "katana": (4, 0, -16), "hammer": (3, 0, -14)}
 Z3 = (0.0, 0.0, 0.0)
 RIFLE = dict(
     pel=Z3, pelr=Z3, spn=HOLD_SPINE["smg"], look=(3, 5, 0), headrel=0, clr=(4, 0), cll=(14, 2), anchor=1, weapon="smg",
@@ -328,6 +328,23 @@ PISTOL = mix(RIFLE, weapon="pistol", spn=HOLD_SPINE["pistol"], look=(3, 0, 0), c
 KATANA = mix(RIFLE, weapon="katana", spn=HOLD_SPINE["katana"], look=(3, 0, 0), clr=(8, 0), cll=(16, 0),
              w=(-0.10, -0.33, 1.27, 12, -58, 0), lgrip=[(0, 0.145, 0), (-0.55, 0, -0.84), (0, -1, 0)],
              er=(-0.9, 0.2, -0.6), el=(0.8, 0.1, -0.7), cr=(1.0, 1.0, 1.0))
+
+
+def swing_w(h):
+    """`w` from a grip position, the direction from the grip to the weapon's head and the one its striking face looks in.
+    Swings that pass overhead are keyed this way: yaw and roll are undefined when the weapon points straight up."""
+    y = -Vector(h[3:6]).normalized()
+    z = -Vector(h[6:9])
+    z = (z - y * z.dot(y)).normalized()
+    e = Matrix((y.cross(z), y, z)).transposed().to_euler("YXZ")
+    return (*h[:3], math.degrees(e.z), math.degrees(e.x), math.degrees(e.y))
+
+
+# head up outside the right shoulder, clear of the helmet; left hand low at the end of the haft
+HAMMER_HOLD = (-0.20, -0.32, 1.22, -0.56, -0.16, 0.81, 0.0, -1.0, -0.2)
+HAMMER = mix(RIFLE, weapon="hammer", spn=HOLD_SPINE["hammer"], look=(3, 0, 0), clr=(6, 0), cll=(18, -2), h=HAMMER_HOLD,
+             w=swing_w(HAMMER_HOLD), lgrip=[(0, 0.28, 0), (-0.55, 0, -0.84), (0, -1, 0)],
+             er=(-0.9, 0.3, -0.6), el=(0.8, 0.2, -0.6), cr=(1.0, 1.0, 1.0))
 
 
 def breathe(p, u, amp=1.0):
@@ -499,6 +516,30 @@ def melee_swing(f, n):
     return mix(seq(KATANA, keys, f), anchor=0)
 
 
+def hammer_swing(f, n):
+    """Heavy overhead smash. Slow lift until the head hangs behind the helmet (0.23-0.30 s), down in three frames, the
+    head on the ground in front at 0.40 s, where it stays for a moment. The legs belong to other clips, so the reach comes
+    from the spine alone."""
+    down = (-0.06, -0.53, 0.66, 0.0, -0.75, -0.66, 0.0, 0.66, -0.75)
+    keys = [(0, {}),
+            (4, dict(h=(-0.24, -0.30, 1.52, -0.30, 0.10, 0.95, 0.0, -1.0, 0.1), spn=(-6, -2, -22), clr=(4, 10), cll=(24, 8),
+                     look=(0, 0, 0), er=(-1, 0.0, -0.4), el=(0.7, -0.4, -0.6))),
+            (7, dict(h=(-0.13, -0.20, 1.86, -0.12, 0.74, 0.66, 0.0, -0.66, 0.74), spn=(-15, 0, -10), clr=(4, 24), cll=(12, 22),
+                     look=(-3, 0, 0), er=(-1, -0.4, 0.0), el=(1, -0.4, 0.0))),
+            (9, dict(h=(-0.12, -0.17, 1.88, -0.10, 0.90, 0.42, 0.0, -0.42, 0.90), spn=(-18, 0, -8))),
+            (10, dict(h=(-0.10, -0.38, 1.86, -0.04, 0.05, 1.0, 0.0, -1.0, 0.05), spn=(-4, 0, -5), clr=(10, 20), cll=(14, 18))),
+            (11, dict(h=(-0.07, -0.66, 1.40, 0.0, -0.86, 0.50, 0.0, -0.50, -0.86), spn=(26, 0, -2), clr=(16, 6), cll=(16, 6),
+                      look=(8, 0, 0), er=(-1, 0.1, -0.4), el=(1, 0.1, -0.4))),
+            (12, dict(h=down, spn=(66, 0, 4), clr=(20, -10), cll=(14, -6), look=(18, 0, 0), er=(-1, 0.5, 0.0), el=(1, 0.5, 0.0))),
+            (14, dict(h=add(dict(h=down), h=(0, 0.01, 0.025, 0, 0, 0.03, 0, 0, 0))["h"], spn=(64, 0, 4))),
+            (17, dict(h=down, spn=(66, 0, 4))),
+            (22, dict(h=(-0.15, -0.59, 1.12, -0.30, -0.70, 0.45, 0.0, -0.55, -0.80), spn=(20, 0, -8), clr=(12, 0), cll=(18, 0),
+                      look=(8, 0, 0), er=(-1, 0.3, -0.5), el=(0.9, 0.3, -0.5))),
+            (n, {k: HAMMER[k] for k in ("h", "spn", "clr", "cll", "look", "er", "el")})]
+    p = seq(HAMMER, keys, f)
+    return mix(p, w=swing_w(p["h"]), anchor=0)
+
+
 def reload(f, n):
     mag = (-0.095, -0.455, 1.33, -0.55, -0.75, 0.35, 0.15, -0.35, 1)
     hip = (0.20, -0.13, 1.02, -0.45, -0.55, -0.70, -0.2, -0.75, 0.6)
@@ -589,6 +630,8 @@ ANIMS = {
     "fire_rifle": (fire(RIFLE, 0.028, 2.2, 1.5), 4, False, True, "smg"),
     "fire_pistol": (fire(PISTOL, 0.030, 9.0, 1.5), 6, False, True, "pistol"),
     "melee_swing": (melee_swing, 14, False, True, "katana"),
+    "hold_hammer": (hold(HAMMER), 60, True, True, "hammer"),
+    "hammer_swing": (hammer_swing, 27, False, True, "hammer"),
     "reload": (reload, 45, False, True, "smg"),
     "death_back": (death_back, 30, False, False, None),
     "death_forward": (death_forward, 30, False, False, None),
