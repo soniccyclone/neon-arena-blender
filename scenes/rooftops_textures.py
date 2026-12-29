@@ -92,6 +92,20 @@ def duct(n, rng):
     return img
 
 
+def deck(n, rng):
+    """Tread plate: worn grey steel with raised lozenges, and a seam."""
+    img = ramp(fractal(n, 5, rng, 4), (112, 122, 146), (134, 144, 166), (152, 160, 180))
+    yy, xx = np.mgrid[0:n, 0:n]
+    cell = n // 8
+    flip = (xx // cell + yy // cell) % 2 == 0
+    u, v = xx % cell - cell / 2 + 0.5, yy % cell - cell / 2 + 0.5
+    along, across = np.where(flip, u + v, u - v), np.where(flip, u - v, u + v)
+    img[(np.abs(across) < 1.6) & (np.abs(along) < 5)] *= 1.22
+    img[(np.abs(across + 2) < 1.1) & (np.abs(along) < 5)] *= 0.80
+    img[yy < 2] *= 0.55
+    return img
+
+
 def fan(n, rng):
     img = unit(n, rng) * 0
     img[:] = rgb(160, 166, 172)
@@ -251,6 +265,7 @@ SPEC = {  # name: (size, function, args)
     "SignSoda": ((64, 128), sign, ((255, 120, 40), (214, 30, 70)), [("KIKASODA", 0.5, 2, (255, 246, 214), (130, 10, 40))], (255, 232, 130), sunburst),
     "SignNoodle": ((64, 128), sign, ((150, 22, 26), (90, 10, 24)), [("ZUMBLE", 0.50, 2, (255, 222, 90), None), ("NOODLES", 0.80, 2, (255, 246, 220), None)], (255, 170, 60), steam),
     "SignRadio": ((64, 128), sign, ((16, 84, 80), (8, 34, 50)), [("WOBBLE FM", 0.62, 2, (170, 255, 220), None)], (90, 255, 200), waves),
+    "Deck": (64, deck),
 }
 
 

@@ -105,8 +105,8 @@ M = {k: Look(*v[0], **v[1]) for k, v in {
     "pavers": (("Pavers",), {}), "concrete": (("Concrete",), {}), "concrete_dark": (("Concrete",), {"tint": (0.72, 0.72, 0.80)}),
     "coping": (("Concrete",), {"tint": (1.0, 0.98, 0.92)}),
     "brick": (("Brick",), {}), "unit": (("Unit", 1.5, ("fit",)), {}), "fan": (("Fan", 1.5, ("fit",)), {}),
-    "duct": (("Duct", 1.5), {}), "white": (("Duct", 1.5), {"tint": (1.0, 0.98, 0.95)}), "red_paint": (("Duct", 1.5), {"tint": (0.95, 0.22, 0.20)}),
-    "metal": (("Metal", 1.5), {}), "glass": (("Metal", 1.5), {"tint": (0.45, 0.60, 0.95)}),
+    "duct": (("Duct", 1.5), {}), "white": (("Duct", 1.5), {"tint": (1.0, 0.98, 0.95)}), "red_paint": (("Duct", 1.5), {"tint": (1.0, 0.36, 0.30)}),
+    "deck": (("Deck", 1.5), {}), "metal": (("Metal", 1.5), {}), "glass": (("Metal", 1.5), {"tint": (0.45, 0.60, 0.95)}),
     "truss_y": (("TrussYellow", 1.0, ("vfit",)), {}), "truss_s": (("TrussSteel", 1.0, ("vfit",)), {}), "hazard": (("Hazard", 1.5), {}),
     "boards": (("Boards", 1.5, ("grain",)), {}), "helipad": (("Helipad", 1.0, ("fit",)), {}), "door": (("Door", 1.0, ("fit",)), {}),
     "skylight": (("Skylight", 1.5, ("plane",)), {"emit": True}),
@@ -226,7 +226,7 @@ def parapet(x0, y0, x1, y1, z, mat="concrete", h=COVER_H, t=0.4, pts=1, inward=(
         cover(x0 + (x1 - x0) * k + inward[0] * 0.95, y0 + (y1 - y0) * k + inward[1] * 0.95, z)
 
 
-def bridge(p0, p1, z0, z1, width, top="metal", side="truss_s", depth=0.5):
+def bridge(p0, p1, z0, z1, width, top="deck", side="truss_s", depth=0.5):
     """Deck from p0 to p1 (centres of its ends, along X or Y), level or sloping."""
     (xa, ya), (xb, yb) = p0, p1
     w = width / 2
@@ -359,8 +359,8 @@ def half(s):
     bridge((X(36), 0), (X(31), 0), HOME, MID, 3.8)
     a, b = X(31), X(36)
     for y in (-1.8, 1.8):
-        box("Huts-col", "metal", a, b, y - 0.1, y + 0.1, HOME, HOME + 1.40)
-        box("Huts-col", "metal", a, b, y - 0.1, y + 0.1, HOME + 2.2, HOME + 2.75)
+        box("Huts-col", "deck", a, b, y - 0.1, y + 0.1, HOME, HOME + 1.40)
+        box("Huts-col", "deck", a, b, y - 0.1, y + 0.1, HOME + 2.2, HOME + 2.75)
         for x in (31.1, 33.5, 35.9):
             cbox("Huts-col", "metal", X(x), y, HOME + 1.4, 0.2, 0.2, 0.8)
     box("Huts-col", "metal", a, b, -1.9, 1.9, HOME + 2.75, HOME + 2.95, "duct")
@@ -568,8 +568,8 @@ def centre():
     # crane: mast, two platforms, cab, jib, counterweight
     cbox("Crane-col", ["truss_y"] * 4, 0, -30.5, LOW, 1.3, 1.3, jib - 0.7 - LOW)
     box("Crane-col", "truss_y", -1.7, 1.7, -32.1, -28.9, f3 + 1.05, f3 + 1.3, "hazard")
-    box("Crane-col", ["metal", "glass", "glass", "glass"], 0.8, 2.2, -29.8, -27.8, jib - 1.45, jib - 0.02, "red_paint")
-    box("Crane-col", "truss_y", -0.6, 0.6, -38.0, 12.0, jib - 0.7, jib, "metal")
+    box("Crane-col", ["red_paint", "glass", "glass", "glass"], 0.8, 2.2, -29.8, -27.8, jib - 1.45, jib - 0.02, "red_paint")
+    box("Crane-col", "truss_y", -0.6, 0.6, -38.0, 12.0, jib - 0.7, jib, "deck")
     box("Crane-col", "concrete_dark", -1.1, 1.1, -38.0, -35.6, jib - 1.9, jib - 0.7)
     beacon(0, 11.7, jib)
     beacon(0, -30.5, jib)
@@ -578,6 +578,7 @@ def centre():
     # its load, hanging over the drop between hotel and site
     box("Crane-col", "red_paint", -1.3, 1.3, -14.4, -9.6, jib - 6.2, jib - 3.9, "hazard")
     cbox("Crane-col", "metal", 0, -12.0, jib - 3.9, 0.1, 0.1, 3.2)
+    lit(0, -17.0, jib - 5.5, SODIUM, 7.0, 10.0)
     spot("crane_load", 0, -13.2, jib - 3.9)
     return jib
 
@@ -697,6 +698,9 @@ def clear(x, y, z, radius=0.42):
     for h in (0.55, 0.9, 1.35):
         if SOLID.find_nearest(Vector((x, y, z + h)), radius)[0] is not None:
             return False
+    above = SOLID.ray_cast(Vector((x, y, z + 1.0)), -DOWN)[1]
+    if above is not None and above.z > 0:  # the lid of something seen from below: this is inside it
+        return False
     hit = SOLID.ray_cast(Vector((x, y, z + 1.8)), DOWN)[0]
     return hit is not None and abs(hit.z - z) < 0.12
 
@@ -727,7 +731,7 @@ for x, y, z0 in COVER:
         z = floor_z(nx, ny, z0)
         # not on the very edge of a roof either, where a bot's next step could be its last
         safe = z is not None and all(floor_z(nx + dx, ny + dy, z) is not None or not clear(nx + dx, ny + dy, z, 0.05) for dx, dy in ((0.7, 0), (-0.7, 0), (0, 0.7), (0, -0.7)))
-        if safe and clear(nx, ny, z):
+        if safe and clear(nx, ny, z, 0.52):  # the navmesh keeps 0.4 m from walls, rounded up to its cells
             if all((Vector((nx, ny, z)) - c).length > 0.9 for c in covers):
                 covers.append(Vector((nx, ny, z)))
             break
