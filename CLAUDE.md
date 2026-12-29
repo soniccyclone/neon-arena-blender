@@ -20,8 +20,8 @@
 - For anything spanning several areas, split it into stages with clear file
   ownership per agent, and have every agent read `docs/BRIEF.md` and
   `docs/ARCHITECTURE.md` in the game repo first.
-- Agents must not commit, push or deploy. They report what they verified and
-  what they could not.
+- Outside a ticket's worktree, agents must not commit, push or deploy. They report what they
+  verified and what they could not.
 - Trivial edits (one-line fixes, docs tweaks, commits) are fine inline.
 - Commit or push only when asked.
 
@@ -57,6 +57,26 @@ movement, combat or controls, and offer possible limits as options instead of bu
   weak hardware matters more than modern effects.
 - The owner dislikes long-lived game windows on the desktop and benchmarking for its own sake:
   keep windowed runs under about 15 seconds and prefer headless checks.
+
+## Parallel tickets
+
+- Tickets that only add things can be built at the same time, each in its own git worktree, with
+  `tools/ticket.sh` in the game repo. `docs/HARNESS.md` there has the commands, the merge rules and
+  the text to paste into an agent's brief. Run the tools from the main folder.
+- Flow: `ticket.sh start <issue> [--blender]`, brief an agent, `preview`, `pr`; the owner plays it
+  (`tools/play.sh <issue>` or the preview link) and says approve, change or drop; then `merge`,
+  `changes` or `drop --yes`. Only merge or drop on the owner's word.
+- Agents in a ticket's worktree do commit, on the ticket's branch only. They never push except
+  through `ticket.sh pr`, never publish except through `ticket.sh preview`, both only when the brief
+  says so, and never touch `master`, `main`, the main folders or the ledger.
+- Start them as subagents of this session, so that their work and tokens reach the ledger.
+- Heavy jobs go through `tools/heavy.sh` (3 at a time). No game windows.
+- Tickets that change a core system (movement, stamina, pickups, weapon handler, animation tree,
+  hull, bot navigation) run alone.
+- Generated files are never merged by picking a side: `merge` re-runs their scripts. A new generator
+  script gets a line in `tools/generators.txt`.
+- After a merge: pull both main folders, update the ledger, commit and push it. Release only when
+  asked.
 
 ## Handing over gameplay changes
 

@@ -745,17 +745,21 @@ def centre():
 
 
 # ------------------------------------------------------------------ weapon pickups
+# Number of the `pickup_NN` marker: place. The game refers to the numbers, so a spot keeps its own; new ones come from
+# `tools/ticket.sh reserve <issue> pickup` in the game repo, one line each, so that parallel tickets do not collide.
 # All on the centre line, so equally far from the two teams. The first two are on flat raised ground (z = HZ exactly).
-PICKUPS = [(0.0, 24.6),   # cliff path, south of the standing stones
-           (0.0, 3.1),    # lighthouse rock, top of the front ramp
-           (0.0, -32.0)]  # harbour quay, between the cargo stack and the pier
+PICKUPS = {
+    1: (0.0, 24.6),   # cliff path, south of the standing stones
+    2: (0.0, 3.1),    # lighthouse rock, top of the front ramp
+    3: (0.0, -32.0),  # harbour quay, between the cargo stack and the pier
+}
 
 
 def pickup_pads():
     """A thin plate under every pickup. Drawn only: no collision, so walking and the navmesh do not change."""
     g = G("Ground-col")
     ground = BVHTree.FromPolygons([Vector(v) for v in g.verts], g.faces)
-    for x, y in PICKUPS:
+    for x, y in PICKUPS.values():
         ring = lambda r, z: [(x + r * math.cos((i + 0.5) * math.tau / 8), y + r * math.sin((i + 0.5) * math.tau / 8), z)
                              for i in range(8)]
         # low ground is a few cm uneven: the plate lies on its highest point, the rim goes down to its lowest
@@ -971,12 +975,12 @@ for x, y in COVER:
         covers.append(Vector((x, y, z)))
 for i, c in enumerate(covers):
     empty("cover_%02d" % (i + 1), c, 0.0, 0.3, "PLAIN_AXES")
-for i, (x, y) in enumerate(PICKUPS):
+for number, (x, y) in PICKUPS.items():
     z = floor_z(x, y)
     if z is None or not clear(x, y, z, 0.5):
-        errors.append("bad pickup %d %.1f %.1f" % (i + 1, x, y))
+        errors.append("bad pickup %d %.1f %.1f" % (number, x, y))
     # Forward is meaningless here; +Y (Godot -Z) like the cover points.
-    empty("pickup_%02d" % (i + 1), (x, y, z), 0.0, 0.5, "PLAIN_AXES")
+    empty("pickup_%02d" % number, (x, y, z), 0.0, 0.5, "PLAIN_AXES")
     PICKUP_SPOTS.append(Vector((x, y, z)))
 empty("lighthouse_top", (LX, LY - 2.4, top_z), math.pi, 1.0)
 empty("map_center", (0.0, -7.0, floor_z(0.0, -7.0)), 0.0, 1.0)
