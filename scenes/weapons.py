@@ -1,10 +1,10 @@
-"""Builds the arena weapons (katana, pistol, smg, sniper, hammer, heavy_pistol) and exports one GLB each.
+"""Builds the arena weapons (katana, pistol, smg, sniper, hammer, heavy_pistol, volt_rifle) and exports one GLB each.
 
     blender -b --python scenes/weapons.py
 
 Convention: object origin = right-hand grip point, barrel/blade along -Y, up = +Z, metres.
 Every weapon has one child empty: `muzzle` (guns) or `tip` (katana; on the hammer the middle of the
-striking face).
+striking face). Parts that the game moves are separate child meshes: the `cell_N` of the volt rifle.
 """
 import bpy, bmesh, math, os
 from pathlib import Path
@@ -113,7 +113,34 @@ class Kit:
                 bmesh.ops.reverse_faces(p, faces=p.faces)
             self.merge(p, None)
 
-    def finish(self, name, empty, loc):
+    def blade(self, rings, mats):
+        """Upright blade of one piece, closed at both ends: rings = [(z, y0, y1, half width)] from the bottom up, mats per ring gap."""
+        p = bmesh.new()
+        rows = [[p.verts.new(v) for v in ((-hw, y0, z), (hw, y0, z), (hw, y1, z), (-hw, y1, z))] for z, y0, y1, hw in rings]
+        for a, b, m in zip(rows, rows[1:], mats):
+            for i in range(4):
+                p.faces.new((a[i], a[(i + 1) % 4], b[(i + 1) % 4], b[i])).material_index = m
+        p.faces.new(rows[0]).material_index = mats[0]
+        p.faces.new(rows[-1]).material_index = mats[-1]
+        bmesh.ops.recalc_face_normals(p, faces=p.faces)
+        self.merge(p, None)
+
+    def lathe(self, rings, mats, seg=8):
+        """Upright round body, closed at both ends: rings = [(z, radius)] from the bottom up, mats per ring gap; the ends take the
+        first and the last material."""
+        p = bmesh.new()
+        rows = [[p.verts.new((r * math.cos(2 * math.pi * (i + 0.5) / seg), r * math.sin(2 * math.pi * (i + 0.5) / seg), z))
+                 for i in range(seg)] for z, r in rings]
+        for a, b, m in zip(rows, rows[1:], mats):
+            for i in range(seg):
+                p.faces.new((a[i], a[(i + 1) % seg], b[(i + 1) % seg], b[i])).material_index = m
+        for r, m in ((rows[0], mats[0]), (rows[-1], mats[-1])):
+            p.faces.new(r).material_index = m
+        bmesh.ops.recalc_face_normals(p, faces=p.faces)
+        self.merge(p, None)
+
+    def mesh(self, name):
+        """The finished mesh datablock, and its number of triangles."""
         bm = self.bm
         for f in bm.faces:
             f.smooth = True
@@ -126,6 +153,10 @@ class Kit:
         bm.free()
         for m in materials():
             me.materials.append(m)
+        return me, tris
+
+    def finish(self, name, empty, loc):
+        me, tris = self.mesh(name)
         ob = bpy.data.objects.new(name, me)
         bpy.context.scene.collection.objects.link(ob)
         em = bpy.data.objects.new(empty, None)
@@ -320,6 +351,109 @@ def build_hammer():
     return k.finish("hammer", "tip", (0, HAMMER_Y, -f))
 
 
+# The power cells of the volt rifle stand in a rack on its left side, leaning outwards. Number 1 is the rearmost, next to the
+# shooter. Middle of the first one, step to the next, lean in degrees.
+CELL_AT, CELL_STEP, CELL_LEAN = Vector((0.054, -0.082, 0.086)), Vector((0, -0.053, 0)), 32.0
+CELLS = 5
+SIGHT_Z = 0.160  # top of the front post, and the line of sight
+
+
+def build_volt_rifle():
+    """Short rifle with a row of power cells too big for it and coils round the barrel. The grips sit where the smg's do, so the
+    same hold animation fits. Child meshes: cell_1 .. cell_5 (one shared mesh, origin in the middle, long axis = local Z) and `bolt`
+    (origin on its handle)."""
+    k = Kit()
+    k.plate([(0.080, 0.050), (0.080, 0.090), (0.060, 0.102), (-0.330, 0.102), (-0.350, 0.090), (-0.350, 0.048), (-0.07, 0.034),
+             (0.05, 0.036)], 0.020)                                         # receiver
+    k.plate([(-0.022, 0.040), (0.022, 0.040), (0.038, -0.066), (-0.004, -0.070)], 0.0135, GRIP, 0.004)
+    k.box(-0.082, -0.018, -0.006, -0.001, 0.005, ARMOR, 0)                  # trigger guard
+    k.box(-0.082, -0.076, -0.001, 0.040, 0.005, ARMOR, 0)
+    k.plate([(-0.036, 0.038), (-0.044, 0.038), (-0.050, 0.010), (-0.045, 0.010)], 0.003, GLOW, 0)
+    # stock: thick and short, with a lit slot
+    k.plate([(0.072, 0.046), (0.072, 0.092), (0.110, 0.100), (0.215, 0.100), (0.215, -0.020), (0.180, -0.020), (0.110, 0.034)],
+            0.0135)
+    k.plate([(0.120, 0.056), (0.110, 0.070), (0.190, 0.070), (0.190, 0.056)], 0.0142, GLOW, 0)
+    k.plate([(0.212, -0.028), (0.212, 0.104), (0.226, 0.108), (0.234, 0.098), (0.230, 0.035), (0.236, -0.024), (0.226, -0.034)],
+            0.0165, GRIP)
+    # foregrip where the smg and the sniper rifle have theirs
+    k.plate([(-0.180, 0.044), (-0.192, -0.020), (-0.206, -0.030), (-0.226, -0.028), (-0.250, 0.010), (-0.300, 0.044)],
+            0.0125, GRIP, 0.004)
+    # rack: a trough under the feet of the cells and a wall at each end
+    lean = math.radians(CELL_LEAN)
+    out, up = Vector((math.sin(lean), 0, math.cos(lean))), Vector((-math.cos(lean), 0, math.sin(lean)))
+    y0, y1 = CELL_AT.y + 0.032, CELL_AT.y + CELL_STEP.y * (CELLS - 1) - 0.032
+
+    def slab(ya, yb, a0, a1, b0, b1, mat, bevel=0.0):
+        """Box between two places along the barrel; a runs along the leaning cells, b across them, both from the cell's middle."""
+        p = bmesh.new()
+        ends = []
+        for y in (ya, yb):
+            ends.append([p.verts.new(Vector((CELL_AT.x, y, CELL_AT.z)) + out * a + up * b)
+                         for a, b in ((a0, b0), (a1, b0), (a1, b1), (a0, b1))])
+        p.faces.new(ends[0])
+        p.faces.new(ends[1])
+        for i in range(4):
+            p.faces.new((ends[0][i], ends[0][(i + 1) % 4], ends[1][(i + 1) % 4], ends[1][i]))
+        bmesh.ops.recalc_face_normals(p, faces=p.faces)
+        if bevel:
+            bmesh.ops.bevel(p, geom=list(p.edges), offset=bevel, segments=1, affect="EDGES")
+        k.merge(p, mat)
+
+    slab(y0, y1, -0.066, -0.052, -0.027, 0.030, ARMOR, 0.003)               # floor
+    slab(y0, y1, -0.054, -0.036, -0.030, -0.024, ARMOR)                     # low lip on the outside
+    for y in (y0, y1 + 0.007):
+        slab(y, y - 0.007, -0.062, 0.012, -0.026, 0.030, ARMOR, 0.002)      # end walls
+    for i in range(CELLS):                                                  # a lit contact behind every cell
+        y = CELL_AT.y + CELL_STEP.y * i
+        k.box(y - 0.010, y + 0.010, 0.080, 0.092, 0.0206, GLOW, 0)
+    # barrel: bare, with three fat coils, and a fork of two prongs at the end
+    b = 0.074
+    k.loft([(-0.345, b, 0.0165, 0.0165), (-0.385, b, 0.0165, 0.0165), (-0.392, b, 0.0110, 0.0110), (-0.640, b, 0.0100, 0.0100)], 8,
+           mats=[ARMOR, ARMOR, ARMOR])
+    for y in (-0.420, -0.490, -0.560):
+        k.loft([(y, b, 0.0110, 0.0110), (y, b, 0.0205, 0.0205), (y - 0.010, b, 0.0225, 0.0225), (y - 0.028, b, 0.0225, 0.0225),
+                (y - 0.038, b, 0.0205, 0.0205), (y - 0.038, b, 0.0110, 0.0110)], 8, mats=[ARMOR, ARMOR, GLOW, ARMOR, ARMOR])
+    k.box(-0.662, -0.630, b - 0.018, b + 0.014, 0.0225, ARMOR, 0.004)
+    for s in (1, -1):
+        k.plate([(-0.655, b - 0.015), (-0.655, b + 0.012), (-0.700, b + 0.010), (-0.735, b + 0.003), (-0.735, b - 0.004),
+                 (-0.700, b - 0.013)], 0.0045, ARMOR, 0.0015, x=s * 0.0165)
+        k.box(-0.728, -0.660, b - 0.004, b + 0.002, 0.0012, GLOW, 0, x=s * 0.0116)
+    # sights: a low rail, a wide open notch at the back, a blade in front of the coils. They must give a clear picture as they are, because the
+    # game cuts nothing out of this model: the two posts at the back stay below the line of sight, the blade is one piece from inside the
+    # barrel to its lit tip. The notch is one piece with the receiver: a base that starts inside it and swallows the end of the rail and
+    # the feet of the posts.
+    k.box(-0.310, 0.020, 0.100, 0.108, 0.008, ARMOR, 0.002)
+    k.plate([(0.050, 0.092), (0.038, 0.128), (-0.006, 0.128), (-0.018, 0.092)], 0.0190, ARMOR, 0.002)
+    for s in (1, -1):
+        k.plate([(0.034, 0.112), (0.028, SIGHT_Z - 0.006), (0.012, SIGHT_Z - 0.006), (-0.002, 0.112)], 0.0030, ARMOR, 0.001,
+                x=s * 0.0140)
+    k.blade([(0.078, -0.418, -0.376, 0.0050), (0.108, -0.414, -0.384, 0.0019), (SIGHT_Z - 0.005, -0.405, -0.395, 0.0014),
+             (SIGHT_Z, -0.404, -0.396, 0.0014)], [ARMOR, ARMOR, GLOW])
+    k.plate([(0.066, 0.064), (0.066, 0.071), (-0.335, 0.071), (-0.335, 0.064)], 0.0206, GLOW, 0)            # side light line
+    ob = k.finish("volt_rifle", "muzzle", (0, -0.735, b))
+
+    c = Kit()                                                               # one power cell
+    h, r = 0.0580, 0.0245
+    c.lathe([(-h, r * 0.62), (-h + 0.005, r * 0.92), (-h + 0.017, r * 0.92), (-h + 0.017, r), (h - 0.022, r), (h - 0.022, r * 1.04),
+             (h - 0.004, r * 1.04), (h, r * 0.80)], [GRIP, ARMOR, ARMOR, GLOW, ARMOR, ARMOR, ARMOR])
+    c.box(-r * 0.46, r * 0.46, h - 0.001, h + 0.0015, r * 0.46, GLOW, 0)    # lit contact on top
+    c.lathe([(-0.005, r * 1.06), (0.004, r * 1.06)], [ARMOR])               # collar round the band
+    cell, tris = c.mesh("cell")
+    for i in range(CELLS):
+        o = bpy.data.objects.new("cell_%d" % (i + 1), cell)
+        o.location, o.rotation_euler, o.parent = CELL_AT + CELL_STEP * i, (0, lean, 0), ob
+        bpy.context.scene.collection.objects.link(o)
+    d = Kit()                                                               # bolt: a rod with a plain knob, on the right. Nothing on it
+    d.box(-0.006, 0.006, -0.006, 0.006, 0.0140, ARMOR, 0, x=0.0060)         # glows, or it would pass for a loose cell.
+    d.lathe([(-0.0095, 0.0055), (-0.005, 0.0100), (0.005, 0.0100), (0.0095, 0.0055)], [GRIP, GRIP, GRIP])
+    bolt, more = d.mesh("bolt")
+    o = bpy.data.objects.new("bolt", bolt)
+    o.location, o.parent = (-0.036, 0.010, 0.082), ob
+    bpy.context.scene.collection.objects.link(o)
+    print("       + %d cells of %d triangles, bolt %d" % (CELLS, tris, more))
+    return ob
+
+
 def build_heavy_pistol():
     """Hand cannon: a slab-sided slide that ends in a wider muzzle block, over a deep keel with three lit cells. The grip
     sits where the pistol's does, so the same hold and reload animations fit."""
@@ -349,7 +483,8 @@ def build_heavy_pistol():
 
 
 BUILDERS = {"katana": build_katana, "pistol": build_pistol, "smg": build_smg, "sniper": build_sniper,
-            "hammer": build_hammer, "heavy_pistol": build_heavy_pistol}
+            "hammer": build_hammer, "heavy_pistol": build_heavy_pistol,
+            "volt_rifle": build_volt_rifle}
 
 
 def main():
