@@ -406,11 +406,13 @@ def build_volt_rifle():
         k.plate([(-0.655, b - 0.015), (-0.655, b + 0.012), (-0.700, b + 0.010), (-0.735, b + 0.003), (-0.735, b - 0.004),
                  (-0.700, b - 0.013)], 0.0045, ARMOR, 0.0015, x=s * 0.0165)
         k.box(-0.728, -0.660, b - 0.004, b + 0.002, 0.0012, GLOW, 0, x=s * 0.0116)
-    # sights: a low rail, a notch at the back, a hooded post in front of the coils
-    k.box(-0.310, 0.050, 0.100, 0.108, 0.008, ARMOR, 0.002)
-    k.plate([(0.034, 0.106), (0.028, SIGHT_Z + 0.004), (0.012, SIGHT_Z + 0.004), (-0.002, 0.106)], 0.0045, ARMOR, 0.001, x=0.0105)
-    k.plate([(0.034, 0.106), (0.028, SIGHT_Z + 0.004), (0.012, SIGHT_Z + 0.004), (-0.002, 0.106)], 0.0045, ARMOR, 0.001, x=-0.0105)
-    k.box(0.006, 0.030, 0.106, 0.128, 0.0145, ARMOR, 0.002)
+    # sights: a low rail, a notch at the back, a hooded post in front of the coils. The notch is one piece with the receiver: a base that
+    # starts inside it and swallows the end of the rail and the feet of the two posts.
+    k.box(-0.310, 0.020, 0.100, 0.108, 0.008, ARMOR, 0.002)
+    k.plate([(0.050, 0.092), (0.038, 0.128), (-0.006, 0.128), (-0.018, 0.092)], 0.0175, ARMOR, 0.002)
+    for s in (1, -1):
+        k.plate([(0.034, 0.112), (0.028, SIGHT_Z + 0.004), (0.012, SIGHT_Z + 0.004), (-0.002, 0.112)], 0.0045, ARMOR, 0.001,
+                x=s * 0.0105)
     k.plate([(-0.395, 0.086), (-0.380, 0.104), (-0.396, SIGHT_Z), (-0.404, SIGHT_Z), (-0.418, 0.104), (-0.412, 0.086)], 0.0035,
             ARMOR, 0)
     k.box(-0.4045, -0.3955, SIGHT_Z - 0.012, SIGHT_Z - 0.0002, 0.0037, GLOW, 0)
@@ -428,9 +430,9 @@ def build_volt_rifle():
         o = bpy.data.objects.new("cell_%d" % (i + 1), cell)
         o.location, o.rotation_euler, o.parent = CELL_AT + CELL_STEP * i, (0, lean, 0), ob
         bpy.context.scene.collection.objects.link(o)
-    d = Kit()                                                               # bolt: a rod with a fat knob, on the right
-    d.box(-0.006, 0.006, -0.006, 0.006, 0.0140, ARMOR, 0, x=0.0060)
-    d.lathe([(-0.014, 0.008), (-0.009, 0.0125), (0.009, 0.0125), (0.014, 0.008)], [ARMOR, GLOW, ARMOR])
+    d = Kit()                                                               # bolt: a rod with a plain knob, on the right. Nothing on it
+    d.box(-0.006, 0.006, -0.006, 0.006, 0.0140, ARMOR, 0, x=0.0060)         # glows, or it would pass for a loose cell.
+    d.lathe([(-0.0095, 0.0055), (-0.005, 0.0100), (0.005, 0.0100), (0.0095, 0.0055)], [GRIP, GRIP, GRIP])
     bolt, more = d.mesh("bolt")
     o = bpy.data.objects.new("bolt", bolt)
     o.location, o.parent = (-0.036, 0.010, 0.082), ob
