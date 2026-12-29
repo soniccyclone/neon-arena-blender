@@ -4,7 +4,7 @@
 
 Convention: object origin = right-hand grip point, barrel/blade along -Y, up = +Z, metres.
 Every weapon has one child empty: `muzzle` (guns) or `tip` (katana; on the hammer the middle of the
-striking face). Parts that the game moves are separate child meshes: the `cell_N` and the `bolt` of the volt rifle.
+striking face). Parts that the game moves are separate child meshes: the `cell_N` of the volt rifle.
 """
 import bpy, bmesh, math, os
 from pathlib import Path
@@ -359,7 +359,7 @@ SIGHT_Z = 0.160  # top of the front post, and the line of sight
 
 
 def build_volt_rifle():
-    """Short bolt-action with a row of power cells too big for it and coils round the barrel. The grips sit where the smg's do, so the
+    """Short rifle with a row of power cells too big for it and coils round the barrel. The grips sit where the smg's do, so the
     same hold animation fits. Child meshes: cell_1 .. cell_5 (one shared mesh, origin in the middle, long axis = local Z) and `bolt`
     (origin on its handle)."""
     k = Kit()
