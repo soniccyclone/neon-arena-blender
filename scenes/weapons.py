@@ -113,6 +113,18 @@ class Kit:
                 bmesh.ops.reverse_faces(p, faces=p.faces)
             self.merge(p, None)
 
+    def blade(self, rings, mats):
+        """Upright blade of one piece, closed at both ends: rings = [(z, y0, y1, half width)] from the bottom up, mats per ring gap."""
+        p = bmesh.new()
+        rows = [[p.verts.new(v) for v in ((-hw, y0, z), (hw, y0, z), (hw, y1, z), (-hw, y1, z))] for z, y0, y1, hw in rings]
+        for a, b, m in zip(rows, rows[1:], mats):
+            for i in range(4):
+                p.faces.new((a[i], a[(i + 1) % 4], b[(i + 1) % 4], b[i])).material_index = m
+        p.faces.new(rows[0]).material_index = mats[0]
+        p.faces.new(rows[-1]).material_index = mats[-1]
+        bmesh.ops.recalc_face_normals(p, faces=p.faces)
+        self.merge(p, None)
+
     def lathe(self, rings, mats, seg=8):
         """Upright round body, closed at both ends: rings = [(z, radius)] from the bottom up, mats per ring gap; the ends take the
         first and the last material."""
@@ -406,16 +418,17 @@ def build_volt_rifle():
         k.plate([(-0.655, b - 0.015), (-0.655, b + 0.012), (-0.700, b + 0.010), (-0.735, b + 0.003), (-0.735, b - 0.004),
                  (-0.700, b - 0.013)], 0.0045, ARMOR, 0.0015, x=s * 0.0165)
         k.box(-0.728, -0.660, b - 0.004, b + 0.002, 0.0012, GLOW, 0, x=s * 0.0116)
-    # sights: a low rail, a notch at the back, a hooded post in front of the coils. The notch is one piece with the receiver: a base that
-    # starts inside it and swallows the end of the rail and the feet of the two posts.
+    # sights: a low rail, a wide open notch at the back, a blade in front of the coils. They must give a clear picture as they are, because the
+    # game cuts nothing out of this model: the two posts at the back stay below the line of sight, the blade is one piece from inside the
+    # barrel to its lit tip. The notch is one piece with the receiver: a base that starts inside it and swallows the end of the rail and
+    # the feet of the posts.
     k.box(-0.310, 0.020, 0.100, 0.108, 0.008, ARMOR, 0.002)
-    k.plate([(0.050, 0.092), (0.038, 0.128), (-0.006, 0.128), (-0.018, 0.092)], 0.0175, ARMOR, 0.002)
+    k.plate([(0.050, 0.092), (0.038, 0.128), (-0.006, 0.128), (-0.018, 0.092)], 0.0190, ARMOR, 0.002)
     for s in (1, -1):
-        k.plate([(0.034, 0.112), (0.028, SIGHT_Z + 0.004), (0.012, SIGHT_Z + 0.004), (-0.002, 0.112)], 0.0045, ARMOR, 0.001,
-                x=s * 0.0105)
-    k.plate([(-0.395, 0.086), (-0.380, 0.104), (-0.396, SIGHT_Z), (-0.404, SIGHT_Z), (-0.418, 0.104), (-0.412, 0.086)], 0.0035,
-            ARMOR, 0)
-    k.box(-0.4045, -0.3955, SIGHT_Z - 0.012, SIGHT_Z - 0.0002, 0.0037, GLOW, 0)
+        k.plate([(0.034, 0.112), (0.028, SIGHT_Z - 0.006), (0.012, SIGHT_Z - 0.006), (-0.002, 0.112)], 0.0030, ARMOR, 0.001,
+                x=s * 0.0140)
+    k.blade([(0.078, -0.418, -0.376, 0.0050), (0.108, -0.414, -0.384, 0.0019), (SIGHT_Z - 0.005, -0.405, -0.395, 0.0014),
+             (SIGHT_Z, -0.404, -0.396, 0.0014)], [ARMOR, ARMOR, GLOW])
     k.plate([(0.066, 0.064), (0.066, 0.071), (-0.335, 0.071), (-0.335, 0.064)], 0.0206, GLOW, 0)            # side light line
     ob = k.finish("volt_rifle", "muzzle", (0, -0.735, b))
 
