@@ -752,6 +752,7 @@ PICKUPS = {
     1: (0.0, 24.6),   # cliff path, south of the standing stones
     2: (0.0, 3.1),    # lighthouse rock, top of the front ramp
     3: (0.0, -32.0),  # harbour quay, between the cargo stack and the pier
+    4: (0.0, -16.4),  # village street, between the well and the stacked crates
 }
 
 
