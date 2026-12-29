@@ -19,6 +19,7 @@ def game_dir():
 OUT_DIR = str(game_dir() / "assets/weapons")
 ARMOR, GRIP, GLOW = 0, 1, 2
 SCOPE_Z = 0.164  # sniper scope axis above the grip
+SMG_SIGHT_Z, PISTOL_SIGHT_Z, HEAVY_SIGHT_Z = 0.143, 0.095, 0.108  # lines of sight: `sight_rear` and `sight_front` in the game's defs
 
 
 def material(name, rgb, rough, metal, emit=0.0):
@@ -125,6 +126,15 @@ class Kit:
         bmesh.ops.recalc_face_normals(p, faces=p.faces)
         self.merge(p, None)
 
+    def sights(self, z, base, post, x, hw, blade, tip):
+        """Iron sights that are open by their shape, because the game cuts nothing away: z = the line of sight. Side profiles [(y, z), ...]
+        of the base, which starts inside the gun and joins the two posts at +-x (half width hw), then the lower rings of the front blade,
+        from inside the gun up, and the y of its lit tip. tests/test_aim.gd in the game measures the picture."""
+        self.plate(base, x + hw, ARMOR, 0.0015)
+        for s in (1, -1):
+            self.plate(post, hw, ARMOR, 0.001, x=s * x)
+        self.blade(blade + [(z - 0.005, tip - 0.0055, tip + 0.005, 0.0014), (z, tip - 0.0045, tip + 0.004, 0.0014)], [ARMOR, ARMOR, GLOW])
+
     def lathe(self, rings, mats, seg=8):
         """Upright round body, closed at both ends: rings = [(z, radius)] from the bottom up, mats per ring gap; the ends take the
         first and the last material."""
@@ -195,9 +205,10 @@ def build_smg():
     k.plate([(0.07, 0.058), (0.07, 0.066), (0.2, 0.03), (0.2, 0.018)], 0.006, ARMOR, 0.002)
     k.plate([(0.196, 0.008), (0.196, 0.104), (0.214, 0.108), (0.222, 0.1), (0.222, 0.012), (0.212, 0.004)], 0.0145)
     k.box(-0.245, 0.055, 0.105, 0.113, 0.008, ARMOR, 0.002)                 # top rail
-    k.plate([(0.02, 0.112), (0.012, 0.142), (-0.045, 0.142), (-0.06, 0.112)], 0.013)
-    k.box(-0.057, 0.017, 0.119, 0.134, 0.0075, GLOW, 0)
-    k.plate([(-0.225, 0.112), (-0.238, 0.112), (-0.236, 0.132), (-0.23, 0.132)], 0.004, ARMOR, 0.001)
+    # sights, see `Kit.sights`: two long cheeks at the back, a blade near the end of the rail
+    k.sights(SMG_SIGHT_Z, base=[(0.022, 0.104), (0.015, 0.121), (-0.047, 0.121), (-0.062, 0.104)],
+             post=[(0.0145, 0.116), (0.010, SMG_SIGHT_Z - 0.0045), (-0.043, SMG_SIGHT_Z - 0.0045), (-0.055, 0.116)], x=0.0148, hw=0.0026,
+             blade=[(0.106, -0.243, -0.205, 0.0045), (0.113, -0.242, -0.208, 0.0024)], tip=-0.233)
     k.plate([(0.06, 0.082), (0.06, 0.088), (-0.13, 0.088), (-0.142, 0.077), (-0.142, 0.070), (-0.126, 0.082)],
             0.0222, GLOW, 0)                                               # side light line
     return k.finish("smg", "muzzle", (0, -0.330, 0.078))
@@ -205,7 +216,8 @@ def build_smg():
 
 def build_pistol():
     k = Kit()
-    k.plate([(0.045, 0.04), (0.038, 0.074), (-0.135, 0.074), (-0.15, 0.064), (-0.15, 0.042)], 0.0145)
+    # the slide falls away towards the muzzle, out of the picture in the sights
+    k.plate([(0.045, 0.04), (0.038, 0.074), (-0.135, 0.0675), (-0.15, 0.060), (-0.15, 0.042)], 0.0145)
     k.plate([(0.036, 0.026), (0.046, 0.042), (-0.135, 0.042), (-0.128, 0.028), (-0.06, 0.02)], 0.012)
     k.plate([(-0.022, 0.03), (0.024, 0.03), (0.042, -0.064), (0.0, -0.070)], 0.0135, GRIP, 0.004)
     k.box(-0.001, 0.044, -0.078, -0.066, 0.015, ARMOR, 0.002)
@@ -213,12 +225,13 @@ def build_pistol():
     k.plate([(-0.068, -0.010), (-0.074, -0.006), (-0.080, 0.026), (-0.073, 0.026)], 0.005, ARMOR, 0.001)
     k.plate([(-0.034, 0.026), (-0.042, 0.026), (-0.047, 0.004), (-0.042, 0.004)], 0.003, GLOW, 0)
     k.plate([(0.02, 0.055), (0.02, 0.061), (-0.105, 0.061), (-0.118, 0.052), (-0.142, 0.052), (-0.142, 0.047),
-             (-0.115, 0.047), (-0.102, 0.055)], 0.0155, GLOW, 0)
+             (-0.115, 0.047), (-0.102, 0.055)], 0.0151, GLOW, 0)
     k.plate([(0.012, 0.0), (0.004, 0.0), (0.018, -0.055), (0.026, -0.055)], 0.0142, GLOW, 0)
     k.loft([(-0.146, 0.058, 0.0095, 0.0095), (-0.158, 0.058, 0.0095, 0.0095), (-0.158, 0.058, 0.006, 0.006),
             (-0.150, 0.058, 0.005, 0.005)], 8, mats=[ARMOR, GLOW, GRIP, GRIP])
-    k.box(0.022, 0.034, 0.072, 0.081, 0.009, ARMOR, 0.0015)
-    k.box(-0.135, -0.126, 0.072, 0.081, 0.003, ARMOR, 0.001)
+    k.sights(PISTOL_SIGHT_Z, base=[(0.0440, 0.066), (0.0395, 0.0765), (0.018, 0.0765), (0.010, 0.066)],
+             post=[(0.036, 0.072), (0.034, PISTOL_SIGHT_Z - 0.005), (0.025, PISTOL_SIGHT_Z - 0.005), (0.019, 0.072)], x=0.0158, hw=0.0022,
+             blade=[(0.060, -0.140, -0.108, 0.0035), (0.0685, -0.137, -0.111, 0.0022)], tip=-0.130)
     return k.finish("pistol", "muzzle", (0, -0.158, 0.058))
 
 
@@ -418,8 +431,8 @@ def build_volt_rifle():
         k.plate([(-0.655, b - 0.015), (-0.655, b + 0.012), (-0.700, b + 0.010), (-0.735, b + 0.003), (-0.735, b - 0.004),
                  (-0.700, b - 0.013)], 0.0045, ARMOR, 0.0015, x=s * 0.0165)
         k.box(-0.728, -0.660, b - 0.004, b + 0.002, 0.0012, GLOW, 0, x=s * 0.0116)
-    # sights: a low rail, a wide open notch at the back, a blade in front of the coils. They must give a clear picture as they are, because the
-    # game cuts nothing out of this model: the two posts at the back stay below the line of sight, the blade is one piece from inside the
+    # sights: a low rail, a wide open notch at the back, a blade in front of the coils. They must give a clear picture as they are (see `Kit.sights`):
+    # the two posts at the back stay below the line of sight, the blade is one piece from inside the
     # barrel to its lit tip. The notch is one piece with the receiver: a base that starts inside it and swallows the end of the rail and
     # the feet of the posts.
     k.box(-0.310, 0.020, 0.100, 0.108, 0.008, ARMOR, 0.002)
@@ -458,8 +471,8 @@ def build_heavy_pistol():
     """Hand cannon: a slab-sided slide that ends in a wider muzzle block, over a deep keel with three lit cells. The grip
     sits where the pistol's does, so the same hold and reload animations fit."""
     k = Kit()
-    k.plate([(0.050, 0.040), (0.040, 0.086), (-0.118, 0.086), (-0.134, 0.074), (-0.152, 0.074), (-0.152, 0.040)], 0.0180)  # slide
-    k.plate([(-0.146, 0.034), (-0.146, 0.084), (-0.205, 0.084), (-0.218, 0.073), (-0.218, 0.044), (-0.204, 0.030)], 0.0215)  # muzzle block
+    k.plate([(0.050, 0.040), (0.040, 0.086), (-0.118, 0.080), (-0.134, 0.072), (-0.152, 0.072), (-0.152, 0.040)], 0.0180)  # slide
+    k.plate([(-0.146, 0.034), (-0.146, 0.080), (-0.205, 0.0765), (-0.218, 0.069), (-0.218, 0.044), (-0.204, 0.030)], 0.0215)  # muzzle block
     for y in (-0.160, -0.181):                                              # its ports, leaning forward
         k.plate([(y, 0.046), (y - 0.010, 0.046), (y - 0.018, 0.074), (y - 0.008, 0.074)], 0.0221, GRIP, 0)
     k.plate([(0.040, 0.022), (0.052, 0.044), (-0.090, 0.044), (-0.080, 0.018), (-0.050, 0.016)], 0.0150)  # frame
@@ -477,8 +490,9 @@ def build_heavy_pistol():
     k.plate([(-0.012, 0.057), (-0.016, 0.063), (-0.134, 0.063), (-0.138, 0.057)], 0.0186, GLOW, 0)         # side light line
     k.loft([(-0.214, 0.059, 0.0135, 0.0135), (-0.228, 0.059, 0.0135, 0.0135), (-0.228, 0.059, 0.0088, 0.0088),
             (-0.216, 0.059, 0.0075, 0.0075)], 8, mats=[ARMOR, GLOW, GRIP, GRIP])
-    k.box(0.022, 0.036, 0.084, 0.096, 0.0105, ARMOR, 0.0015)                # sights
-    k.box(-0.176, -0.165, 0.048, 0.096, 0.0035, ARMOR, 0.001)              # reaches down, or the post floats in the cut-open view
+    k.sights(HEAVY_SIGHT_Z, base=[(0.0465, 0.078), (0.0415, 0.0895), (0.018, 0.0895), (0.008, 0.078)],
+             post=[(0.038, 0.085), (0.035, HEAVY_SIGHT_Z - 0.005), (0.024, HEAVY_SIGHT_Z - 0.005), (0.018, 0.085)], x=0.0166, hw=0.0028,
+             blade=[(0.068, -0.200, -0.146, 0.0045), (0.079, -0.196, -0.150, 0.0026)], tip=-0.170)
     return k.finish("heavy_pistol", "muzzle", (0, -0.228, 0.059))
 
 
