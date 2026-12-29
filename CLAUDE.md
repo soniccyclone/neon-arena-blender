@@ -75,7 +75,8 @@ movement, combat or controls, and offer possible limits as options instead of bu
   hull, bot navigation) run alone.
 - Generated files are never merged by picking a side: `merge` re-runs their scripts. A new generator
   script gets a line in `tools/generators.txt`.
-- After a merge: pull both main folders, update the ledger, commit and push it. Release only when
+- After a merge: pull both main folders, reimport the game folder (`godot --headless --path .
+  --import`, or the game does not start there), update the ledger, commit and push it. Release only when
   asked.
 
 ## Handing over gameplay changes
