@@ -12,7 +12,7 @@ vertex colours (arena_bake.py). Changing the look must not change the primitives
 
 Nothing is out of reach: whatever is drawn and bigger than a trim collides, so put it in a group ending in
 "-col" (drawn and solid) or, for decoration, in SOLID_DECOR. Plain "Decor" is for trims a few cm proud,
-things below knee height and things outside the boundary.
+things below knee height and things out at sea.
 """
 import bpy, bmesh, math, os, random, shutil, sys
 import numpy as np
@@ -190,8 +190,8 @@ def frustum(group, mat, cx, cy, z, r1, r2, h, segs=10, cap_bottom=True):
     solid(group, lk, ring(r1, z), ring(r2, z + h), cap_bottom)
 
 
-def rock(group, mat, x, y, z, rx, ry, rz, key, subdiv=1, jitter=0.22, mirror=1):
-    """Faceted boulder. Same key + mirror=-1 gives the mirrored twin."""
+def rock(group, mat, x, y, z, rx, ry, rz, key, subdiv=1, jitter=0.22, mirror=1, top=None):
+    """Faceted boulder. Same key + mirror=-1 gives the mirrored twin. With `top` its highest point is there, whatever z."""
     r = random.Random("rock-%s" % key)
     bm = bmesh.new()
     bmesh.ops.create_icosphere(bm, subdivisions=subdiv, radius=1.0)
@@ -200,6 +200,10 @@ def rock(group, mat, x, y, z, rx, ry, rz, key, subdiv=1, jitter=0.22, mirror=1):
         v.co += v.co.normalized() * r.uniform(-jitter, jitter)
         p = rot @ v.co
         v.co = Vector((x + mirror * p.x * rx, y + p.y * ry, z + p.z * rz))
+    if top is not None:
+        lift = top - max(v.co.z for v in bm.verts)
+        for v in bm.verts:
+            v.co.z += lift
     # recalc_face_normals guesses from stale normals here and turned some rocks inside out, which
     # also made their collision one-way. The sign of the volume is exact.
     if bm.calc_volume(signed=True) < 0.0:
@@ -309,7 +313,7 @@ def boat(x, y, rot, group="Boats-col", z=GZ, L=5.5, W=2.2, H=1.45, upturned=True
               [wx(u, v, z + H + 0.14) for u, v in ((-L * 0.4, -0.08), (L * 0.36, -0.08), (L * 0.36, 0.08), (-L * 0.4, 0.08))])
     else:
         solid("Decor", "wood_light", [wx(u * 0.9, v * 0.82, z + H) for u, v in wide], [wx(u * 0.9, v * 0.82, z + H + 0.03) for u, v in wide])
-        frustum("Decor", "wood", x, y, z + H, 0.1, 0.06, 3.6, 6)
+        frustum(SOLID_DECOR, "wood", x, y, z + H, 0.1, 0.06, 3.6, 6)
 
 
 # ------------------------------------------------------------------ buildings
@@ -546,9 +550,13 @@ def rock_skirt(poly, z_top, z_bot, out, step, key):
 
     for p, nrm, corner in ring:
         bulge = 0.0 if near_ramp(p) else out
-        m = p + nrm * r.uniform(0.3, 1.0) * bulge * (0.4 if corner else 1.0)
-        b = p + nrm * r.uniform(0.4, 1.0) * bulge
-        verts += [(p.x, p.y, z_top), (m.x, m.y, z_bot + (z_top - z_bot) * r.uniform(0.4, 0.7)), (b.x, b.y, z_bot)]
+        north = key == "cliff" and nrm.y > 0.9
+        m = p + nrm * r.uniform(0.85 if north else 0.3, 1.0) * bulge * (0.4 if corner and not north else 1.0)
+        # The cliff path's north side goes down into the water, in front of the strip of low ground there: that would be a ledge
+        # to catch a fall into the sea.
+        b = p + nrm * r.uniform(0.85 if north else 0.4, 1.0) * bulge
+        foot = -1.6 if north else z_bot
+        verts += [(p.x, p.y, z_top), (m.x, m.y, foot + (z_top - foot) * r.uniform(0.4, 0.7)), (b.x, b.y, foot)]
     for i in range(n):
         j = (i + 1) % n
         for lv in range(2):
@@ -558,7 +566,7 @@ def rock_skirt(poly, z_top, z_bot, out, step, key):
                 faces.append(t)
                 r.random()  # keeps the sequence, and so the shape, of earlier versions
                 mats.append(M["rock"])
-    G("Cliffs-col" if key in PLATFORMS else "IslandSides").add(verts, faces, mats)
+    G("Cliffs-col" if key in PLATFORMS else "IslandSides-col").add(verts, faces, mats)
 
 
 # ------------------------------------------------------------------ landmark
@@ -776,7 +784,11 @@ def pickup_pads():
         print("pickup pad (%.1f, %.1f): ground %.3f..%.3f, plate top %.3f" % (x, y, min(hit), max(hit), hi + 0.035))
 
 
-# ------------------------------------------------------------------ pier, sea, boundary, scenery
+# ------------------------------------------------------------------ pier, sea, shore, scenery
+# The edges are open all round: whoever walks or is thrown off them falls into the sea and dies there. The game's kill zone
+# (arena.tscn) covers all water up to KILL_TOP. So everything out there is either higher and solid (pier, boats in the
+# berth), or never reaches KILL_TOP (rocks awash), or is so far out that nobody gets there (sea stacks).
+KILL_TOP = 0.3
 PIER = (-3.0, 3.0, -46.0, -35.3)
 
 
@@ -796,11 +808,11 @@ def pier():
     crate(-1.8, -42.3, size=1.0, rot=0.3)
     crate_stack(1.6, -40.5, 1)
     cover(-1.8, -44.8)
-    boat(-6.5, -42.0, math.pi / 2 + 0.08, "Scenery", z=-0.35, L=7.0, W=2.8, H=1.5, upturned=False, mat="red")
-    boat(7.0, -40.5, math.pi / 2 - 0.12, "Scenery", z=-0.35, L=6.0, W=2.4, H=1.3, upturned=False, mat="white")
+    boat(-6.5, -42.0, math.pi / 2 + 0.08, z=-0.35, L=7.0, W=2.8, H=1.5, upturned=False, mat="red")
+    boat(7.0, -40.5, math.pi / 2 - 0.12, z=-0.35, L=6.0, W=2.4, H=1.3, upturned=False, mat="white")
 
 
-def boundary_path():
+def shore_path():
     """Island outline with the pier spliced into its south edge."""
     out = []
     x0, x1, y0, _ = PIER
@@ -812,19 +824,9 @@ def boundary_path():
     return out
 
 
-def boundary():
-    path = boundary_path()
-    for i in range(len(path)):
-        a, b = Vector(path[i]), Vector(path[(i + 1) % len(path)])
-        d = (b - a).normalized()
-        nrm = Vector((d.y, -d.x))  # outward
-        a2, b2 = a - d * 0.05, b + d * 0.05
-        ring = lambda z: [(p.x, p.y, z) for p in (a2, b2, b2 + nrm * 0.5, a2 + nrm * 0.5)]
-        solid("Boundary-colonly", "dark", ring(-1.0), ring(12.0))
-
-
 def shoreline():
-    rock_skirt(OUTLINE, GZ, -1.6, out=2.2, step=3.0, key="island")
+    # Steep, so that nobody can stand on it: over the edge means into the water.
+    rock_skirt(OUTLINE, GZ, -1.6, out=0.55, step=3.0, key="island")
     r = random.Random("shore")
     path = OUTLINE
     for i in range(len(path)):
@@ -838,10 +840,10 @@ def shoreline():
             q = p + nrm * (size + r.uniform(0.4, 2.0))
             if abs(q.x) < 11 and q.y < -34:
                 continue  # keep the pier berth clear
-            tall = 1.7 if north else 0.8
-            rock("Scenery", "rock" if r.random() < 0.6 else "rock_dark", q.x, q.y, r.uniform(-0.2, 0.3) + (0.8 if north else 0),
-                 size, size, size * tall, "shore%d-%d" % (i, j))
-    # distant sea stacks and islets
+            # Awash: the tips break the surface but stay below KILL_TOP, so nobody ever stands on one.
+            rock("Scenery", "rock" if r.random() < 0.6 else "rock_dark", q.x, q.y, 0.0, size, size, size * 0.45,
+                 "shore%d-%d" % (i, j), top=r.uniform(0.02, KILL_TOP - 0.08))
+    # distant sea stacks and islets: 35 m or more from the shore, farther than any jump or throw; not solid
     for i, (x, y, rr, h) in enumerate([(-95, 55, 9, 14), (-70, 85, 5, 9), (30, 100, 14, 11), (105, 40, 7, 16),
                                        (90, -70, 11, 8), (-100, -50, 8, 10), (-20, -110, 6, 6)]):
         rock("Scenery", "rock_dark", x, y, 0, rr, rr, h, "far%d" % i, subdiv=2, jitter=0.18)
@@ -884,7 +886,6 @@ centre()
 pier()
 build_ground()
 top_z = lighthouse()
-boundary()
 shoreline()
 sea()
 grass_tufts()
@@ -1013,9 +1014,25 @@ def walk_check():
     bad = [p for p in SPAWNS[0] + SPAWNS[1] + covers + PICKUP_SPOTS if near(p) not in seen]
     print("walk grid: %d free cells, %d reachable (%.0f m2); unreachable points: %s" %
           (len(nodes), len(seen), len(seen) * step * step, [tuple(round(v, 1) for v in p) for p in bad]))
-    outside = [k for k in seen if not inside((k[0] * step, k[1] * step), boundary_path())]
-    print("reachable cells outside boundary:", len(outside))
+    outside = [k for k in seen if not inside((k[0] * step, k[1] * step), shore_path())]
+    print("reachable cells outside the shore:", len(outside))
     return nodes, seen, step
+
+
+def shore_check():
+    """Nothing to stand on between the edge and the open sea."""
+    for name, limit in (("Scenery", None), ("IslandSides-col", 46.0), ("Cliffs-col", 46.0)):
+        g = GROUPS[name]
+        for f in g.faces:
+            pts = [Vector(g.verts[i]) for i in f]
+            c = sum(pts, Vector()) / len(pts)
+            if limit is None:
+                if max(p.z for p in pts) > KILL_TOP and abs(poly_dist((c.x, c.y), OUTLINE)) < 25:
+                    errors.append("scenery above the kill zone near the shore at %.1f %.1f %.1f" % tuple(c))
+            else:
+                slope = math.degrees((pts[1] - pts[0]).cross(pts[2] - pts[0]).angle(Vector((0, 0, 1))))
+                if min(slope, 180 - slope) < limit + 5:
+                    errors.append("shore too flat (%.0f degrees) at %.1f %.1f %.1f" % (min(slope, 180 - slope), *c))
 
 
 def sees(a, b):
@@ -1172,6 +1189,7 @@ def add_body(name, parent=None):
 
 nodes, seen, step = walk_check()
 sight_check(nodes, seen, step)
+shore_check()
 for e in errors:
     print("ERROR", e)
 print("spawns %d/%d cover %d" % (len(SPAWNS[0]), len(SPAWNS[1]), len(covers)))
