@@ -1,4 +1,4 @@
-"""Builds the arena weapons (katana, pistol, smg, sniper, hammer, volt_rifle) and exports one GLB each.
+"""Builds the arena weapons (katana, pistol, smg, sniper, hammer, heavy_pistol, volt_rifle) and exports one GLB each.
 
     blender -b --python scenes/weapons.py
 
@@ -454,8 +454,36 @@ def build_volt_rifle():
     return ob
 
 
+def build_heavy_pistol():
+    """Hand cannon: a slab-sided slide that ends in a wider muzzle block, over a deep keel with three lit cells. The grip
+    sits where the pistol's does, so the same hold and reload animations fit."""
+    k = Kit()
+    k.plate([(0.050, 0.040), (0.040, 0.086), (-0.118, 0.086), (-0.134, 0.074), (-0.152, 0.074), (-0.152, 0.040)], 0.0180)  # slide
+    k.plate([(-0.146, 0.034), (-0.146, 0.084), (-0.205, 0.084), (-0.218, 0.073), (-0.218, 0.044), (-0.204, 0.030)], 0.0215)  # muzzle block
+    for y in (-0.160, -0.181):                                              # its ports, leaning forward
+        k.plate([(y, 0.046), (y - 0.010, 0.046), (y - 0.018, 0.074), (y - 0.008, 0.074)], 0.0221, GRIP, 0)
+    k.plate([(0.040, 0.022), (0.052, 0.044), (-0.090, 0.044), (-0.080, 0.018), (-0.050, 0.016)], 0.0150)  # frame
+    k.plate([(0.036, 0.026), (0.070, 0.045), (0.067, 0.058), (0.040, 0.066)], 0.0115)                      # spur over the hand
+    k.plate([(-0.074, 0.012), (-0.074, 0.044), (-0.205, 0.044), (-0.205, 0.020), (-0.182, -0.002), (-0.092, -0.002)], 0.0156)  # keel
+    for y in (-0.098, -0.124, -0.150):                                      # lit cells in the keel
+        k.plate([(y, 0.006), (y - 0.013, 0.006), (y - 0.021, 0.032), (y - 0.008, 0.032)], 0.0162, GLOW, 0)
+    k.plate([(-0.024, 0.030), (0.026, 0.030), (0.046, -0.066), (-0.002, -0.074)], 0.0143, GRIP, 0.004)
+    k.box(-0.007, 0.052, -0.088, -0.071, 0.0172, ARMOR, 0.003)              # magazine foot
+    k.box(-0.080, -0.018, -0.013, -0.007, 0.0055, ARMOR, 0.001)             # trigger guard
+    k.plate([(-0.074, -0.013), (-0.082, -0.009), (-0.088, 0.018), (-0.080, 0.018)], 0.0055, ARMOR, 0.001)
+    k.plate([(-0.034, 0.026), (-0.042, 0.026), (-0.047, 0.003), (-0.042, 0.003)], 0.003, GLOW, 0)
+    for y in (0.034, 0.022, 0.010):                                         # grooves at the back of the slide
+        k.plate([(y, 0.050), (y - 0.005, 0.050), (y - 0.009, 0.080), (y - 0.004, 0.080)], 0.0186, GRIP, 0)
+    k.plate([(-0.012, 0.057), (-0.016, 0.063), (-0.134, 0.063), (-0.138, 0.057)], 0.0186, GLOW, 0)         # side light line
+    k.loft([(-0.214, 0.059, 0.0135, 0.0135), (-0.228, 0.059, 0.0135, 0.0135), (-0.228, 0.059, 0.0088, 0.0088),
+            (-0.216, 0.059, 0.0075, 0.0075)], 8, mats=[ARMOR, GLOW, GRIP, GRIP])
+    k.box(0.022, 0.036, 0.084, 0.096, 0.0105, ARMOR, 0.0015)                # sights
+    k.box(-0.176, -0.165, 0.048, 0.096, 0.0035, ARMOR, 0.001)              # reaches down, or the post floats in the cut-open view
+    return k.finish("heavy_pistol", "muzzle", (0, -0.228, 0.059))
+
+
 BUILDERS = {"katana": build_katana, "pistol": build_pistol, "smg": build_smg, "sniper": build_sniper,
-            "hammer": build_hammer,
+            "hammer": build_hammer, "heavy_pistol": build_heavy_pistol,
             "volt_rifle": build_volt_rifle}
 
 
