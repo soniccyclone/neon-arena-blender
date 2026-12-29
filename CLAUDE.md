@@ -58,6 +58,18 @@ movement, combat or controls, and offer possible limits as options instead of bu
 - The owner dislikes long-lived game windows on the desktop and benchmarking for its own sake:
   keep windowed runs under about 15 seconds and prefer headless checks.
 
+## Handing over gameplay changes
+
+- The game has a developer sandbox (Settings > DEVELOPER TOOLS; console on the backquote key,
+  developer menu on G) and saved test setups called recipes, in `sandbox/recipes/*.json` in the
+  game repo. `docs/ARCHITECTURE.md` there describes the format and the console commands.
+- When a gameplay change is handed to the owner for testing, it comes with a recipe that drops
+  them straight into the situation: add or update one, say in its notes what to try and what
+  should happen, and name it in the hand-over message with how to open it
+  (`godot --path . -- --sandbox=<id>`, or `?sandbox=<id>` on the web build).
+- Brief agents to do the same, and to add a console command when a change needs a new way to set
+  a situation up.
+
 ## Tests
 
 - The game's test suite must stay green:
