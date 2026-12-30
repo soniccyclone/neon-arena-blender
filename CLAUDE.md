@@ -63,11 +63,11 @@ movement, combat or controls, and offer possible limits as options instead of bu
 - Tickets that only add things can be built at the same time, each in its own git worktree, with
   `tools/ticket.sh` in the game repo. `docs/HARNESS.md` there has the commands, the merge rules and
   the text to paste into an agent's brief. Run the tools from the main folder.
-- Flow: `ticket.sh start <issue> [--blender]`, brief an agent, `preview`, `pr`; the owner plays it
-  (`tools/play.sh <issue>` or the preview link) and says approve, change or drop; then `merge`,
+- Flow: `ticket.sh start <issue> [--blender]`, brief an agent, `pr`; the owner plays it
+  (`tools/play.sh <issue>`) and says approve, change or drop; then `merge`,
   `changes` or `drop --yes`. Only merge or drop on the owner's word.
 - Agents in a ticket's worktree do commit, on the ticket's branch only. They never push except
-  through `ticket.sh pr`, never publish except through `ticket.sh preview`, both only when the brief
+  through `ticket.sh pr`, never publish anything, and push only when the brief
   says so, and never touch `master`, `main`, the main folders or the ledger.
 - Start them as subagents of this session, so that their work and tokens reach the ledger.
 - Heavy jobs go through `tools/heavy.sh` (3 at a time). No game windows.
@@ -87,7 +87,7 @@ movement, combat or controls, and offer possible limits as options instead of bu
 - When a gameplay change is handed to the owner for testing, it comes with a recipe that drops
   them straight into the situation: add or update one, say in its notes what to try and what
   should happen, and name it in the hand-over message with how to open it
-  (`godot --path . -- --sandbox=<id>`, or `?sandbox=<id>` on the web build).
+  (`godot --path . -- --sandbox=<id>`).
 - Brief agents to do the same, and to add a console command when a change needs a new way to set
   a situation up.
 
@@ -110,11 +110,11 @@ movement, combat or controls, and offer possible limits as options instead of bu
 
 - Releases are made by the `Release` workflow in the game repo, started by hand only:
   `gh workflow run release.yml` (in the game repo), or the "Run workflow" button on its Actions
-  page. It runs the tests, publishes the browser build to GitHub Pages and creates a GitHub
-  release with Windows, Linux and macOS downloads. Options: `-f web=false`, `-f downloads=false`,
+  page. It runs the tests and creates a GitHub
+  release with Windows, Linux and macOS downloads. Options: `-f downloads=false`,
   `-f tag=v0.2`, `-f tests=false`. It builds what is pushed, so push first.
-- `tools/deploy_web.sh` still republishes only the browser build from the local checkout.
-- Only run either when asked.
+- There is no browser build for now (dropped in ticket #76 of the game repo).
+- Only run it when asked.
 
 ## The build ledger
 
