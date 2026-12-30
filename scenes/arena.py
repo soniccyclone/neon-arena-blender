@@ -756,7 +756,8 @@ def centre():
 # Number of the `pickup_NN` marker: place. The game refers to the numbers, so a spot keeps its own; new ones come from
 # `tools/ticket.sh reserve <issue> pickup` in the game repo, one line each, so that parallel tickets do not collide.
 # 1 to 4 are on the centre line, so equally far from the two teams; 1 and 2 on flat raised ground (z = HZ exactly). 5 and 6 are a
-# mirrored pair, one inside each team's yard at the middle exit, in full view of the spawns.
+# mirrored pair, one inside each team's yard at the middle exit, in full view of the spawns. 13 to 16 are two more in each
+# yard, at the south and north exits (the middle of the wall's gaps), mirrored too and clear of the spawns' 1.1 m reach.
 PICKUPS = {
     1: (0.0, 24.6),   # cliff path, south of the standing stones
     2: (0.0, 3.1),    # lighthouse rock, top of the front ramp
@@ -764,6 +765,10 @@ PICKUPS = {
     4: (0.0, -16.4),  # village street, between the well and the stacked crates
     5: (-41.0, 0.0),  # cyan yard, middle exit
     6: (41.0, 0.0),   # amber yard, the same
+    13: (-40.5, -21.75),  # cyan yard, south exit
+    14: (40.5, -21.75),   # amber yard, the same
+    15: (-40.5, 22.25),   # cyan yard, north exit
+    16: (40.5, 22.25),    # amber yard, the same
 }
 
 
