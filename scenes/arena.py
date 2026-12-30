@@ -772,6 +772,23 @@ PICKUPS = {
 }
 
 
+# ------------------------------------------------------------------ vantage points: where bots with a long-range weapon go
+# One line each, for the west team: name, x, y, heading in degrees (0 = towards the enemy, east; 90 = north). The east team gets the
+# mirror image. They become `vantage_NN` empties whose forward (local +Y) is the view. A place should overlook ground 12 to 45 m
+# away, have cover in front of it if possible, and be walkable for bots: `vantages()` below checks the first, `walk_check` the last.
+VANTAGES = [
+    ("lighthouse rock, front wall", 5.0, 2.5, -45),
+    ("lighthouse rock, far side", 8.5, 13.1, 0),
+    ("lighthouse rock, near corner", -8.3, 3.4, -25),
+    ("cliff path, end of the outer wall", -23.3, 24.2, -45),
+    ("cliff path, end of the inner wall", -13.0, 24.2, -50),
+    ("cliff path, over the gulch", 4.6, 23.6, -70),
+    ("pier end", -0.6, -42.0, 80),
+    ("street, wall at the plaza", -15.3, -10.5, 0),
+]
+VANTAGE_MIN_VIEW = 12   # cover points in view, 12 to 45 m away
+
+
 def pickup_pads():
     """A thin plate under every pickup. Drawn only: no collision, so walking and the navmesh do not change."""
     g = G("Ground-col")
@@ -951,8 +968,14 @@ def empty(name, loc, rot_z=0.0, size=0.6, kind="ARROWS"):
     return o
 
 
+def sees(a, b):
+    d = b - a
+    return SOLID.ray_cast(a, d.normalized(), d.length - 0.05)[0] is None
+
+
 SPAWNS = {0: [], 1: []}
 PICKUP_SPOTS = []
+VANTAGE_SPOTS = []
 errors = []
 for team, s in ((0, -1), (1, 1)):
     pts = [(x, y) for x in (42.5, 47.0) for y in (-21.0, -14.0, -7.0, 7.0, 14.0, 21.0)]
@@ -992,6 +1015,30 @@ for number, (x, y) in PICKUPS.items():
     # Forward is meaningless here; +Y (Godot -Z) like the cover points.
     empty("pickup_%02d" % number, (x, y, z), 0.0, 0.5, "PLAIN_AXES")
     PICKUP_SPOTS.append(Vector((x, y, z)))
+
+
+def vantages():
+    """`vantage_NN`: odd numbers for the west team, even ones for the east."""
+    number = 0
+    for name, x, y, heading in VANTAGES:
+        for side in (1, -1):
+            number += 1
+            z = floor_z(side * x, y)
+            if z is None or not clear(side * x, y, z, 0.5):
+                errors.append("vantage %d (%s): no room to stand" % (number, name))
+                continue
+            at = Vector((side * x, y, z))
+            eye = at + Vector((0, 0, 1.5))
+            view = [c for c in covers if 12 < (c - at).length < 45 and sees(eye, c + Vector((0, 0, 1.2)))]
+            print("vantage_%02d %-34s %d cover points in view" % (number, name, len(view)))
+            if len(view) < VANTAGE_MIN_VIEW:
+                errors.append("vantage %d (%s) overlooks too little (%d)" % (number, name, len(view)))
+            turn = math.radians(heading - 90)  # local +Y is north
+            empty("vantage_%02d" % number, at, turn if side > 0 else -turn)
+            VANTAGE_SPOTS.append(at)
+
+
+vantages()
 empty("lighthouse_top", (LX, LY - 2.4, top_z), math.pi, 1.0)
 empty("map_center", (0.0, -7.0, floor_z(0.0, -7.0)), 0.0, 1.0)
 
@@ -1016,7 +1063,7 @@ def walk_check():
             if k in nodes and k not in seen and abs(nodes[k] - nodes[(i, j)]) <= 0.3:
                 seen.add(k)
                 q.append(k)
-    bad = [p for p in SPAWNS[0] + SPAWNS[1] + covers + PICKUP_SPOTS if near(p) not in seen]
+    bad = [p for p in SPAWNS[0] + SPAWNS[1] + covers + PICKUP_SPOTS + VANTAGE_SPOTS if near(p) not in seen]
     print("walk grid: %d free cells, %d reachable (%.0f m2); unreachable points: %s" %
           (len(nodes), len(seen), len(seen) * step * step, [tuple(round(v, 1) for v in p) for p in bad]))
     outside = [k for k in seen if not inside((k[0] * step, k[1] * step), shore_path())]
@@ -1038,11 +1085,6 @@ def shore_check():
                 slope = math.degrees((pts[1] - pts[0]).cross(pts[2] - pts[0]).angle(Vector((0, 0, 1))))
                 if min(slope, 180 - slope) < limit + 5:
                     errors.append("shore too flat (%.0f degrees) at %.1f %.1f %.1f" % (min(slope, 180 - slope), *c))
-
-
-def sees(a, b):
-    d = b - a
-    return SOLID.ray_cast(a, d.normalized(), d.length - 0.05)[0] is None
 
 
 def sight_check(nodes, seen, step):
