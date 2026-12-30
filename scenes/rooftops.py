@@ -595,6 +595,24 @@ PICKUPS = {
 }
 
 
+# ------------------------------------------------------------------ vantage points: where bots with a long-range weapon go
+# One line each, for the west team: name, x, y, z of the roof, heading in degrees (0 = towards the enemy, east; 90 = north). The east
+# team gets the mirror image. They become `vantage_NN` empties whose forward (local +Y) is the view. A place should overlook ground
+# 12 to 45 m away, have cover in front of it if possible, and be walkable for bots: `vantages()` below checks the first and the last.
+VANTAGES = [
+    ("helipad, over the stairs", -4.1, 17.3, HIGH, -50),
+    ("helipad, end of the parapet", 6.9, 23.4, HIGH, 0),
+    ("high roof, end of the parapet", -17.6, 23.2, HIGH, -5),
+    ("high roof, south corner", -17.4, 15.3, HIGH, -35),
+    ("site, upper floor, front", 3.9, -25.3, 7.2, 35),
+    ("site, upper floor, rear", 4.6, -30.5, 7.2, 10),
+    ("hotel, south parapet", 3.6, -7.9, MID, -40),
+    ("middle roof, rim", -14.1, -1.1, MID, 0),
+    ("middle roof, south parapet", -17.0, -7.0, MID, -35),
+]
+VANTAGE_MIN_VIEW = 18   # cover points in view, 12 to 45 m away
+
+
 def pickup_pads():
     for x, y, z in PICKUPS.values():
         ring = lambda r, h: [(x + r * math.cos((i + 0.5) * math.tau / 8), y + r * math.sin((i + 0.5) * math.tau / 8), z + h) for i in range(8)]
@@ -713,6 +731,11 @@ def empty(name, loc, rot_z=0.0):
     coll.objects.link(o)
 
 
+def sees(a, b):
+    d = b - a
+    return SOLID.ray_cast(a, d.normalized(), d.length - 0.05)[0] is None
+
+
 SPAWNS = {0: [], 1: []}
 SPAWN_PLAN = [(45.8, 6.6), (50.6, 5.2), (45.6, 12.4), (51.2, 10.0), (46.4, 17.6), (50.6, 16.0)]
 for team, s in ((0, -1), (1, 1)):
@@ -744,6 +767,28 @@ for number, (x, y, z0) in PICKUPS.items():
     if z is None or not clear(x, y, z, 0.5):
         errors.append("bad pickup %d" % number)
     empty("pickup_%02d" % number, (x, y, z0))
+
+
+def vantages():
+    """`vantage_NN`: odd numbers for the west team, even ones for the east."""
+    number = 0
+    for name, x, y, z0, heading in VANTAGES:
+        for side in (1, -1):
+            number += 1
+            z = floor_z(side * x, y, z0)
+            if z is None or not clear(side * x, y, z, 0.5):
+                errors.append("vantage %d (%s): no room to stand" % (number, name))
+                continue
+            at = Vector((side * x, y, z))
+            eye = at + Vector((0, 0, 1.5))
+            view = [(c - at).length for c in covers if 12 < (c - at).length < 45 and sees(eye, c + Vector((0, 0, 1.2)))]
+            print("vantage_%02d %-30s %d cover points in view" % (number, name, len(view)))
+            if len(view) < VANTAGE_MIN_VIEW:
+                errors.append("vantage %d (%s) overlooks too little (%d)" % (number, name, len(view)))
+            turn = math.radians(heading - 90)  # local +Y is north
+            empty("vantage_%02d" % number, at, turn if side > 0 else -turn)
+
+
 for name, (x, y, z) in SPOTS.items():
     if not clear(x, y, z, 0.2):
         errors.append("spot %s: nothing to stand on at %.1f %.1f %.1f" % (name, x, y, z))
@@ -751,14 +796,10 @@ for name, (x, y, z) in SPOTS.items():
 for i, at in enumerate(HALOS):
     empty("halo_%02d" % (i + 1), at)
 empty("map_center", (0.0, 6.0, MID))
+vantages()
 
 
 # ------------------------------------------------------------------ checks
-def sees(a, b):
-    d = b - a
-    return SOLID.ray_cast(a, d.normalized(), d.length - 0.05)[0] is None
-
-
 def sight_check():
     """From everywhere a player can stand, how many of a team's spawns are in view? No single place may cover them all."""
     eye = Vector((0, 0, 1.6))
