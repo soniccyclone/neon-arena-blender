@@ -15,7 +15,7 @@ The full conversation, prompts included, is in the game repo's
 
 | Path | What it is |
 |---|---|
-| `scenes/*.py` | Generator scripts: lighthouse, avatars, avatar animations, weapons, arena map. Everything is procedural; no model was hand-edited. |
+| `scenes/*.py` | Generator scripts: lighthouse, avatars, avatar animations, weapons, arena map, rooftop map. Everything is procedural; no model was hand-edited. |
 | `scenes/*.blend` | The saved results of those scripts. |
 | `exports/` | Avatar and arena exports (`.glb`, `.fbx`). |
 | `renders/` | Preview renders the agent made to check its own work. |
@@ -29,6 +29,7 @@ Requires Blender 5.1+. All of these run headless and need no MCP server:
 
 ```sh
 blender -b --python scenes/arena.py -- --no-render   # map (textures and baked vertex lighting)
+blender -b --python scenes/rooftops.py -- --no-render   # second map; `-- --check` only checks spawns, cover and sight lines
 blender -b --python scenes/weapons.py                # weapon models
 blender -b --python scenes/avatars.py                # avatar meshes and rig; writes scenes/avatars.blend
 blender -b --python scenes/avatar_anims.py           # avatar animations (reads scenes/avatars.blend)
