@@ -98,6 +98,7 @@ def main():
     sc.render.resolution_x, sc.render.resolution_y = int(width * 150), int(height * 150)
     sc.render.resolution_percentage = 100
     sc.render.film_transparent = False
+    sc.render.dither_intensity = 0.0                   # its noise would make the file ten times as big
     sc.render.image_settings.file_format = "PNG"
     sc.render.filepath = str(Path(out).resolve())
     bpy.ops.render.render(write_still=True)
