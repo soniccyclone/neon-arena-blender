@@ -407,16 +407,25 @@ SPRINT_BACK = 0.15
 SPRINT_LEAN = 12.0  # degrees at the hips; `AvatarVisual.SPRINT_LEAN` in the game levels the gun by the same angle
 
 
-def sprint(f, n):
-    """All-out: long steps, leaning into it, the arms pumping against the legs. The weapon stays in the right hand, whichever it is,
-    so the pose is that of the hand and not of a gun. In game the hold clips take over the upper body as soon as it is needed."""
+def sprint_body(f, n):
+    """All-out: long steps, leaning into it. The same for every weapon; the arms are added by what is carried."""
     u = f / n
-    c = math.cos(2 * math.pi * (u - 0.02))                # 1: left foot and right hand in front
+    c = math.cos(2 * math.pi * (u - 0.02))                # 1: left foot in front
     b = -math.cos(4 * math.pi * (u - 0.115))              # lowest in the middle of each step on the ground
-    p = mix(RIFLE, rg=(0.0,), lg=(0.0,), pel=(0.010 * c, SPRINT_BACK - 0.02, -0.068 + 0.028 * b), pelr=(SPRINT_LEAN, 2 * c, -9 * c),
-            spn=(16 - 1.5 * b, -3 * c, 20 * c), look=(2, 0, 0), clr=(5 * c, 2), cll=(-5 * c, 2),
-            er=(-0.55, 1, -0.45), el=(0.55, 1, -0.45), cl=(0.85, 0.8, 0.85))
-    a = 0.5 + 0.5 * c                                     # right hand: 0 back, 1 in front. Turned out a little: a hammer clears the helmet
+    p = mix(RIFLE, pel=(0.010 * c, SPRINT_BACK - 0.02, -0.068 + 0.028 * b), pelr=(SPRINT_LEAN, 2 * c, -9 * c),
+            spn=(16 - 1.5 * b, -3 * c, 20 * c), look=(2, 0, 0))
+    for key, x, yaw, off in (("fl", 0.075, 1, 0.0), ("fr", -0.075, -2, 0.5)):
+        y, cl, pit, bend = spline([(k[0], k[1:]) for k in SPRINT_FOOT], u + off, 1.0)
+        p[key] = (x, y + SPRINT_BACK, cl, yaw, pit, bend)
+    return p, c, b
+
+
+def sprint(f, n):
+    """With a one-handed weapon: the arms pump against the legs, the weapon stays in the right hand."""
+    p, c, b = sprint_body(f, n)
+    p = mix(p, rg=(0.0,), lg=(0.0,), clr=(5 * c, 2), cll=(-5 * c, 2), er=(-0.55, 1, -0.45), el=(0.55, 1, -0.45),
+            cl=(0.85, 0.8, 0.85))
+    a = 0.5 + 0.5 * c                                     # right hand: 0 back, 1 in front. Turned out a little
     p["rh"] = tuple(spline([(0.0, (-0.31, 0.02, 1.00, -0.05, -0.95, -0.25, -0.14, -0.25, 1)),
                             (0.5, (-0.29, -0.33, 1.00, 0.0, -0.95, 0.15, -0.20, 0.15, 1)),
                             (1.0, (-0.21, -0.60, 1.20, 0.05, -0.80, 0.50, -0.30, 0.50, 0.8))], a))
@@ -426,10 +435,26 @@ def sprint(f, n):
                             (1.0, (0.15, -0.62, 1.32, -0.25, -0.60, 0.75, -0.10, 0.75, 0.6))], a))
     for key in ("rh", "lh"):
         p[key] = (p[key][0], p[key][1] + SPRINT_BACK, *p[key][2:])
-    for key, x, yaw, off in (("fl", 0.075, 1, 0.0), ("fr", -0.075, -2, 0.5)):
-        y, cl, pit, bend = spline([(k[0], k[1:]) for k in SPRINT_FOOT], u + off, 1.0)
-        p[key] = (x, y + SPRINT_BACK, cl, yaw, pit, bend)
     return p
+
+
+# Two-handed carries: weapon, `w` (as in the holds, carried by the chest), elbows. The off hand has the same grip as in the hold.
+# Rifles at port arms: across the chest, muzzle up to the left. That is a slanted bar over the body, told from an aimed gun at a glance.
+PORT_ARMS = (-0.17, -0.31, 1.24, 58, -36, 0)
+# Hammer and katana: slanted the other way, the head or blade up outside the right shoulder.
+HAMMER_CARRY = swing_w((-0.19, -0.41, 1.28, -0.74, -0.06, 0.67, 0.0, -1.0, -0.09))
+KATANA_CARRY = swing_w((-0.19, -0.37, 1.22, -0.60, 0.12, 0.79, 0.0, -1.0, 0.15))
+
+
+def sprint_both(base, w, er, el):
+    """With both hands on the weapon: no pumping, the weapon swings with the shoulders and bounces a little."""
+    def fn(f, n):
+        p, c, b = sprint_body(f, n)
+        x, y, z, yaw, pitch, roll = w
+        return mix(p, weapon=base["weapon"], lgrip=base["lgrip"], cr=base["cr"], cl=base["cl"], er=er, el=el,
+                   spn=(16 - 1.5 * b, -3 * c, 15 * c), clr=(8 + 3 * c, 1), cll=(12 - 3 * c, 1),
+                   w=(x + 0.025 * c, y - 0.02 * abs(c), z - 0.014 * b, yaw + 7 * c, pitch + 2 * b, roll + 3 * c))
+    return fn
 
 
 def run_back(f, n):
@@ -653,7 +678,10 @@ def death_forward(f, n):
 ANIMS = {
     "idle": (idle, 60, True, False, "smg"),
     "run": (run, 20, True, False, "smg"),
-    "sprint": (sprint, 20, True, False, "smg"),
+    "sprint": (sprint, 20, True, False, "pistol"),
+    "sprint_rifle": (sprint_both(RIFLE, PORT_ARMS, (-0.8, 0.5, -0.6), (0.7, 0.1, -0.8)), 20, True, False, "smg"),
+    "sprint_melee": (sprint_both(KATANA, KATANA_CARRY, (-0.9, 0.4, -0.5), (0.8, 0.2, -0.6)), 20, True, False, "katana"),
+    "sprint_hammer": (sprint_both(HAMMER, HAMMER_CARRY, (-0.9, 0.4, -0.5), (0.8, 0.2, -0.6)), 20, True, False, "hammer"),
     "strafe_left": (strafe(1), 18, True, False, "smg"),
     "strafe_right": (strafe(-1), 18, True, False, "smg"),
     "run_back": (run_back, 20, True, False, "smg"),
