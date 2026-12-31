@@ -119,30 +119,31 @@ movement, combat or controls, and offer possible limits as options instead of bu
 ## The build ledger
 
 These two repos are meant as an open example of how this game was built with AI, so the full
-conversation history is published in the game repo as `docs/LEDGER.md`. It must cover every
-conversation held in this workspace, not only the first one.
+conversation history is published in the game repo. It must cover every conversation held in this
+workspace, not only the first one.
 
+- Layout: `docs/LEDGER.md` is the front page, `docs/ledger/session-*.md` hold the conversations in
+  parts, `docs/ledger/TICKETS.md` is the index by issue and `docs/ledger/USAGE.md` has tokens, cost
+  and time per subagent. The game repo's own `CLAUDE.md` has the full rules; they apply here too.
 - The ledger is additive: it only grows. Whenever you push the game repo, first update the ledger
   and include it in that push. Also update it whenever asked.
-- Update it from every session of this workspace, not one file:
-  `python3 tools/make_ledger.py ~/.claude/projects/<this workspace's project folder>`
-  (run in the game repo; the project folder is named after this folder's path with `/` as `-`).
+- Update it from every session of this workspace (run in the game repo; the project folder is named
+  after this folder's path with `/` as `-`):
+  `python3 tools/make_ledger.py --refresh-titles ~/.claude/projects/<this workspace's project folder>`
   If sessions were also run from the game repo's folder, pass that project folder as well.
-- The script keeps what the ledger already holds. A session whose transcript is gone from disk
-  (Claude Code deletes old transcripts) or has become shorter stays as written, and the script
-  refuses to write a ledger with fewer prompts than before. A conversation continued under a new
-  session id (a fork or resume, e.g. after switching accounts) stays part of the same session.
-  Per-session token figures live in `docs/ledger_sessions.json`; commit it with the ledger.
-- The script scrubs email addresses, the home path and internal ids. Other words to remove are
-  listed in `.ledger-scrub` in the game repo, which is not committed. Keep it that way.
-- After updating, check `git diff --stat docs/LEDGER.md`: earlier sessions should be unchanged
-  and the new material appended. Scan the new part for personal details before committing.
-- The ledger also tracks token usage, so the cost of the whole project can be read off at the
-  end. `tools/make_ledger.py` writes a "Token usage" table at the top of the ledger: tokens per
-  model for every session, main conversation and subagents, counted from the transcripts, plus
-  the `ccusage` tool's cost estimate when it is installed. Keep that table in every update,
-  and never type usage figures in by hand. When reporting usage or cost to the user, take the
-  numbers from that table or from `ccusage`, and say that the cost is an estimate at API list
-  prices, not a bill.
-- Never hand-edit the ledger, and never leave a conversation out because it went badly; mistakes
-  and corrections are part of what it is for.
+- Then commit:
+  `git add docs/LEDGER.md docs/ledger docs/ledger_sessions.json docs/ledger_titles.json docs/ledger_notes.json`
+- When a ticket is merged or dropped, add one or two plain sentences on how it went to
+  `docs/ledger_notes.json`, what went wrong included. That file is the only hand-written part.
+- The script scrubs email addresses, the home path and internal ids, and stops if something private
+  is left. Other words to remove are listed in `.ledger-scrub` in the game repo, which is not
+  committed. Keep it that way.
+- After updating, check `git diff --stat docs/`: of the parts, only the last one of a session that
+  went on should have changed, or a new one been added. Scan the new part for personal details
+  before committing.
+- The ledger also tracks token usage, per session and per subagent, ticket and model, so the cost
+  of the whole project can be read off at the end. Never type usage figures in by hand. When
+  reporting usage or cost to the user, take the numbers from those tables or from `ccusage`, and
+  say that the cost is an estimate at API list prices, not a bill.
+- Never hand-edit the generated files, and never leave a conversation out because it went badly;
+  mistakes and corrections are part of what it is for.
