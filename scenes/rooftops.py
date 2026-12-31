@@ -20,7 +20,8 @@ LAYOUT (top view, +Y up the page; Godot has z = -y). Mirrored in X; team 0 (cyan
     -33                '-------------'  '---------'  '------------'
      === bridge or gangway   # covered footbridge   // ramp      everything between the roofs is a drop
 
-Between the roofs there is nothing: whoever falls dies in the game's kill zone, whose top is at KILL_Z. Gaps for a jump: 5 m is a
+Between the roofs there is nothing: whoever falls dies in the game's kill zone, whose top is at KILL_Z, and the body comes to rest on the
+street far below (`BelowBody`). Gaps for a jump: 5 m is a
 running jump, 6 to 8 m needs a sprint, 8.5 m (helipad to high roof) a bunny hop or a bullet jump.
 
 As in arena.py the primitives below are the collision geometry, and the drawn meshes are made from them at the end. Everything in a group
@@ -622,7 +623,7 @@ def pickup_pads():
         G("Trim").add(steps[-1], [tuple(range(8))], M["metal"])
 
 
-# ------------------------------------------------------------------ the city around: drawn only, out of reach of any jump
+# ------------------------------------------------------------------ the city around, all of it below the kill zone or far away
 def open_box(group, mat, lid, x0, x1, y0, y1, z0, z1):
     """Only the sides that face the map, and the top if it can be seen from the roofs."""
     r0, r1 = rect(x0, x1, y0, y1, z0), rect(x0, x1, y0, y1, z1)
@@ -639,8 +640,12 @@ def open_box(group, mat, lid, x0, x1, y0, y1, z0, z1):
 
 def city():
     r = random.Random("city")
-    G("Street").add(rect(-420, 420, -420, 420, STREET_Z), [[0, 1, 2, 3]], M["street"])
-    # neighbours: their roofs lie below the kill zone's top, so nobody ever lands on one
+    street = rect(-420, 420, -420, 420, STREET_Z)
+    G("Street").add(street, [[0, 1, 2, 3]], M["street"])
+    # Who falls off a roof dies on the way down and comes to rest on the street, or on the roof of a neighbour: both are solid.
+    # "Below" is collision only, apart from the "-col" groups: the light, the checks and the navmesh of the roofs know nothing of it.
+    G("Below").add(street, [[0, 1, 2, 3]], M["street"])
+    # neighbours: their roofs lie below the kill zone's top, so nobody ever lands on one alive
     dark = Look("RoofFelt", 6.0, tint=(1, 1, 1), fixed=lambda p: np.array((0.16, 0.14, 0.26)))
     for gx in range(-4, 5):
         for gy in range(-3, 4):
@@ -648,7 +653,10 @@ def city():
             w, d = r.uniform(8, 12), r.uniform(8, 12)
             if abs(cx) < 54 + 7 + w and abs(cy) < 35 + 7 + d:
                 continue
-            open_box("Skyline", r.choice(("far_glass", "far_brick")), dark, cx - w, cx + w, cy - d, cy + d, STREET_Z, r.uniform(-30, KILL_Z - 5))
+            wall, roof_z = r.choice(("far_glass", "far_brick")), r.uniform(-30, KILL_Z - 5)
+            open_box("Skyline", wall, dark, cx - w, cx + w, cy - d, cy + d, STREET_Z, roof_z)
+            G("Below").add(rect(cx - w, cx + w, cy - d, cy + d, STREET_Z) + rect(cx - w, cx + w, cy - d, cy + d, roof_z),
+                           [[k, (k + 1) % 4, (k + 1) % 4 + 4, k + 4] for k in range(4)] + [[4, 5, 6, 7]], dark)
     # the skyline: taller the farther away
     for ring_r, count, lo, hi in ((150, 26, -8, 22), (215, 32, 6, 52), (300, 34, 20, 92)):
         for i in range(count):
@@ -933,12 +941,12 @@ def add_drawn(label, names, light):
 light = NightLight(*tree_of(SOLIDS), LAMPS)
 city_ob = add_drawn("City", SOLIDS + ["Trim"], light)
 add_drawn("Backdrop", ["Skyline", "Street"], light)
-for name in SOLIDS:  # collision straight from the primitives: City/<Name>Body in Godot
+for name in SOLIDS + ["Below"]:  # collision straight from the primitives: City/<Name>Body in Godot
     ob = bpy.data.objects.new(name.removesuffix("-col") + "Body-colonly", BODIES[name])
     ob.parent = city_ob
     coll.objects.link(ob)
 print("drawn triangles: %d, collision: %d" % (sum(len(o.data.polygons) for o in coll.objects if o.type == "MESH" and not o.name.endswith("-colonly")),
-                                              sum(len(triangles_of(n)) for n in SOLIDS)))
+                                              sum(len(triangles_of(n)) for n in SOLIDS + ["Below"])))
 
 # ------------------------------------------------------------------ export, save, render
 (ROOT / "exports").mkdir(exist_ok=True)
