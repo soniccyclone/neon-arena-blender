@@ -33,6 +33,7 @@ blender -b --python scenes/rooftops.py -- --no-render   # second map; `-- --chec
 blender -b --python scenes/weapons.py                # weapon models
 blender -b --python scenes/avatars.py                # avatar meshes and rig; writes scenes/avatars.blend
 blender -b --python scenes/avatar_anims.py           # avatar animations (reads scenes/avatars.blend)
+blender -b --python scenes/sprint_strip.py -- ...    # draws poses of the game's animation tree as strips (see its header)
 ```
 
 They export straight into the game's `assets/` folder. The game project is found at
