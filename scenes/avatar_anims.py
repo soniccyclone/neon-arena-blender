@@ -395,6 +395,39 @@ def run(f, n):
     return p
 
 
+# On the ball of the foot, off the ground for half the cycle, heel to the seat and knee high on the way forward. The part on the
+# ground is 0.971 m in 0.23 of the cycle: SPRINT_SPEED, `AvatarVisual.sprint_anim_speed` in the game.
+SPRINT_SPEED = 6.33
+SPRINT_FOOT = [  # phase, ball y, clearance, pitch, toe bend
+    (0.00, -0.400, 0.000, 2, 0), (0.0575, -0.157, 0.000, 6, 6), (0.115, 0.085, 0.000, 16, 16), (0.1725, 0.328, 0.000, 36, 34),
+    (0.23, 0.571, 0.000, 62, 40), (0.31, 0.64, 0.19, 92, 16), (0.42, 0.42, 0.42, 108, 6), (0.55, -0.02, 0.46, 78, 2),
+    (0.68, -0.42, 0.38, 34, 0), (0.80, -0.62, 0.25, 6, 0), (0.91, -0.58, 0.10, -4, 0)]
+SPRINT_LEAN = 12.0  # degrees at the hips; `AvatarVisual.SPRINT_LEAN` in the game levels the gun by the same angle
+
+
+def sprint(f, n):
+    """All-out: long steps, leaning into it, the arms pumping against the legs. The weapon stays in the right hand, whichever it is,
+    so the pose is that of the hand and not of a gun. In game the hold clips take over the upper body as soon as it is needed."""
+    u = f / n
+    c = math.cos(2 * math.pi * (u - 0.02))                # 1: left foot and right hand in front
+    b = -math.cos(4 * math.pi * (u - 0.115))              # lowest in the middle of each step on the ground
+    p = mix(RIFLE, rg=(0.0,), lg=(0.0,), pel=(0.010 * c, -0.02, -0.075 + 0.028 * b), pelr=(SPRINT_LEAN, 2 * c, -9 * c),
+            spn=(20 - 1.5 * b, -3 * c, 20 * c), look=(2, 0, 0), clr=(5 * c, 2), cll=(-5 * c, 2),
+            er=(-0.55, 1, -0.45), el=(0.55, 1, -0.45), cl=(0.85, 0.8, 0.85))
+    a = 0.5 + 0.5 * c                                     # right hand: 0 back, 1 in front. Turned out a little: a hammer clears the helmet
+    p["rh"] = tuple(spline([(0.0, (-0.31, 0.02, 1.00, -0.05, -0.95, -0.25, -0.14, -0.25, 1)),
+                            (0.5, (-0.29, -0.33, 1.00, 0.0, -0.95, 0.15, -0.20, 0.15, 1)),
+                            (1.0, (-0.21, -0.60, 1.20, 0.05, -0.80, 0.50, -0.30, 0.50, 0.8))], a))
+    a = 1 - a
+    p["lh"] = tuple(spline([(0.0, (0.31, 0.08, 1.02, 0.05, -0.90, -0.40, -0.10, -0.40, 0.9)),
+                            (0.5, (0.29, -0.33, 0.98, -0.05, -0.95, 0.20, -0.10, 0.20, 1)),
+                            (1.0, (0.15, -0.62, 1.32, -0.25, -0.60, 0.75, -0.10, 0.75, 0.6))], a))
+    for key, x, yaw, off in (("fl", 0.075, 1, 0.0), ("fr", -0.075, -2, 0.5)):
+        y, cl, pit, bend = spline([(k[0], k[1:]) for k in SPRINT_FOOT], u + off, 1.0)
+        p[key] = (x, y, cl, yaw, pit, bend)
+    return p
+
+
 def run_back(f, n):
     u = f / n
     p = sway(RIFLE, u, 0.018, -0.07, 3, 1.5, 0.2)
@@ -616,6 +649,7 @@ def death_forward(f, n):
 ANIMS = {
     "idle": (idle, 60, True, False, "smg"),
     "run": (run, 20, True, False, "smg"),
+    "sprint": (sprint, 20, True, False, "smg"),
     "strafe_left": (strafe(1), 18, True, False, "smg"),
     "strafe_right": (strafe(-1), 18, True, False, "smg"),
     "run_back": (run_back, 20, True, False, "smg"),
