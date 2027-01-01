@@ -113,6 +113,11 @@ movement, combat or controls, and offer possible limits as options instead of bu
   page. It runs the tests and creates a GitHub
   release with Windows, Linux and macOS downloads. Options: `-f downloads=false`,
   `-f tag=v0.2`, `-f tests=false`. It builds what is pushed, so push first.
+- The other way, for Linux and Windows only: `tools/release_local.sh --publish` in the game repo. It builds in
+  podman on this machine from what is pushed: about 15 minutes with the tests, about 1 with `--no-tests` when
+  the merge has just run them. Without `--publish` it uploads nothing. Agents never use `--publish` without
+  `--dry-run`.
+- Both ways share `tools/release_steps.sh`: change a release step there, not in the workflow.
 - There is no browser build for now (dropped in ticket #76 of the game repo).
 - Only run it when asked.
 
