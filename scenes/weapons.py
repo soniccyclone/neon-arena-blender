@@ -1,10 +1,11 @@
-"""Builds the arena weapons (katana, pistol, smg, sniper, hammer, heavy_pistol, volt_rifle) and exports one GLB each.
+"""Builds the arena weapons (katana, pistol, smg, sniper, hammer, heavy_pistol, volt_rifle, shotgun) and exports one GLB each.
 
     blender -b --python scenes/weapons.py
 
 Convention: object origin = right-hand grip point, barrel/blade along -Y, up = +Z, metres.
 Every weapon has one child empty: `muzzle` (guns) or `tip` (katana; on the hammer the middle of the
-striking face). Parts that the game moves are separate child meshes: the `cell_N` of the volt rifle.
+striking face). Parts that the game moves are separate child meshes: the `cell_N` of the volt rifle, the
+`shell_N` and the `pump` of the shotgun.
 """
 import bpy, bmesh, math, os
 from pathlib import Path
@@ -467,6 +468,76 @@ def build_volt_rifle():
     return ob
 
 
+SHOTGUN_SIGHT_Z = 0.158
+SHELLS = 6
+SHELL_AT, SHELL_STEP = Vector((0.0395, 0.058, 0.070)), Vector((0, -0.0275, 0))   # shell_1, nearest to the shooter, and on to the next
+PUMP_AT = Vector((0, -0.232, 0.027))
+
+
+def build_shotgun():
+    """Pump shotgun: two fat tubes one above the other, a deep pump between them and the hand, a heavy club of a stock and six lit
+    shells on the left of the receiver. The grips sit where the smg's do, so the same hold animation fits. Child meshes: shell_1 .. shell_6
+    (one shared mesh, origin in the middle, long axis = local Z) and `pump` (origin in its middle; the game slides it back along the tube)."""
+    k = Kit()
+    b, t = 0.084, 0.042                                                     # height of the barrel and of the tube below it
+    k.plate([(0.084, 0.044), (0.084, 0.088), (0.062, 0.110), (-0.094, 0.110), (-0.116, 0.100), (-0.116, 0.030), (0.040, 0.030)],
+            0.0235, ARMOR, 0.004)                                           # receiver
+    k.plate([(-0.022, 0.036), (0.022, 0.036), (0.040, -0.066), (-0.004, -0.070)], 0.0145, GRIP, 0.004)
+    k.box(-0.082, -0.018, -0.006, -0.001, 0.0055, ARMOR, 0)                 # trigger guard
+    k.box(-0.082, -0.076, -0.001, 0.034, 0.0055, ARMOR, 0)
+    k.plate([(-0.036, 0.034), (-0.044, 0.034), (-0.050, 0.008), (-0.045, 0.008)], 0.003, GLOW, 0)
+    # stock: one solid piece that drops and widens to a thick pad, dark grips let into its sides
+    k.plate([(0.040, 0.030), (0.074, 0.092), (0.112, 0.094), (0.222, 0.074), (0.222, -0.052), (0.190, -0.052), (0.104, 0.020)], 0.0160, ARMOR, 0.005)
+    k.plate([(0.112, 0.036), (0.112, 0.072), (0.200, 0.058), (0.200, -0.022), (0.186, -0.022)], 0.0168, GRIP, 0)
+    k.plate([(0.206, -0.060), (0.206, 0.078), (0.222, 0.086), (0.240, 0.076), (0.234, 0.012), (0.244, -0.054), (0.230, -0.068)],
+            0.0190, GRIP, 0.004)
+    # the two tubes: the barrel ends in a wide crown, the lower one in a lit cap, and a yoke holds them together
+    k.loft([(-0.110, b, 0.0225, 0.0225), (-0.500, b, 0.0210, 0.0210), (-0.500, b, 0.0260, 0.0260), (-0.512, b, 0.0280, 0.0280),
+            (-0.522, b, 0.0280, 0.0280), (-0.530, b, 0.0280, 0.0280), (-0.556, b, 0.0280, 0.0280), (-0.564, b, 0.0255, 0.0255),
+            (-0.564, b, 0.0175, 0.0175), (-0.535, b, 0.0160, 0.0160)], 10,
+           mats=[ARMOR, ARMOR, ARMOR, ARMOR, GLOW, ARMOR, ARMOR, ARMOR, GRIP])
+    k.loft([(-0.110, t, 0.0160, 0.0160), (-0.440, t, 0.0160, 0.0160), (-0.440, t, 0.0185, 0.0185), (-0.452, t, 0.0185, 0.0185),
+            (-0.460, t, 0.0185, 0.0185), (-0.478, t, 0.0185, 0.0185), (-0.484, t, 0.0140, 0.0140)], 10,
+           mats=[ARMOR, ARMOR, ARMOR, GLOW, ARMOR, ARMOR])
+    k.plate([(-0.408, 0.022), (-0.400, 0.110), (-0.424, 0.110), (-0.436, 0.022)], 0.0250, ARMOR, 0.003)
+    # shell rack: a plate on the left with a lip below and a wall at each end
+    y0, y1 = SHELL_AT.y + 0.0155, SHELL_AT.y + SHELL_STEP.y * (SHELLS - 1) - 0.0155
+    k.box(y1, y0, 0.036, 0.0435, 0.0170, ARMOR, 0.002, x=0.0380)            # the shells stand on it
+    k.box(y1, y0, 0.036, 0.0540, 0.0012, ARMOR, 0, x=0.0540)
+    for y in (y0, y1 + 0.004):
+        k.box(y - 0.004, y, 0.037, 0.088, 0.0165, ARMOR, 0.001, x=0.0380)
+    # port on the right, where the spent ones would come out
+    k.plate([(0.020, 0.066), (0.020, 0.094), (-0.062, 0.094), (-0.074, 0.066)], 0.002, GRIP, 0, x=-0.0228)
+    k.plate([(0.074, 0.052), (0.074, 0.058), (-0.098, 0.058), (-0.098, 0.052)], 0.0015, GLOW, 0, x=-0.0232)
+    # sights, see `Kit.sights`
+    k.sights(SHOTGUN_SIGHT_Z, base=[(0.050, 0.104), (0.040, 0.124), (-0.008, 0.124), (-0.022, 0.104)],
+             post=[(0.036, 0.118), (0.030, SHOTGUN_SIGHT_Z - 0.0055), (0.012, SHOTGUN_SIGHT_Z - 0.0055), (-0.002, 0.118)], x=0.0158, hw=0.0030,
+             blade=[(0.094, -0.436, -0.390, 0.0050), (0.108, -0.432, -0.398, 0.0021)], tip=-0.414)
+    ob = k.finish("shotgun", "muzzle", (0, -0.564, b))
+
+    c = Kit()                                                               # one shell: a metal foot, a lit body, a dark crimp
+    h, r = 0.0265, 0.0118
+    c.lathe([(-h, r * 1.10), (-h + 0.004, r * 1.10), (-h + 0.004, r), (-h + 0.014, r), (h - 0.006, r), (h - 0.0015, r * 0.86), (h, r * 0.55)],
+            [ARMOR, ARMOR, ARMOR, GLOW, GRIP, GRIP])
+    shell, tris = c.mesh("shell")
+    for i in range(SHELLS):
+        o = bpy.data.objects.new("shell_%d" % (i + 1), shell)
+        o.location, o.parent = SHELL_AT + SHELL_STEP * i, ob
+        bpy.context.scene.collection.objects.link(o)
+
+    d = Kit()                                                               # pump: a ribbed block round the tube with a keel for the palm
+    d.plate([(0.080, -0.012), (0.080, 0.036), (-0.078, 0.036), (-0.092, 0.024), (-0.092, -0.004), (-0.070, -0.016)], 0.0255, ARMOR, 0.005)
+    d.plate([(0.064, -0.010), (0.040, -0.052), (0.004, -0.058), (-0.044, -0.026), (-0.068, -0.010)], 0.0150, GRIP, 0.005)
+    for y in (0.058, 0.030, 0.002, -0.026, -0.054):
+        d.plate([(y, -0.006), (y - 0.012, -0.006), (y - 0.018, 0.028), (y - 0.006, 0.028)], 0.0263, GRIP, 0)
+    pump, more = d.mesh("pump")
+    o = bpy.data.objects.new("pump", pump)
+    o.location, o.parent = PUMP_AT, ob
+    bpy.context.scene.collection.objects.link(o)
+    print("       + %d shells of %d triangles, pump %d" % (SHELLS, tris, more))
+    return ob
+
+
 def build_heavy_pistol():
     """Hand cannon: a slab-sided slide that ends in a wider muzzle block, over a deep keel with three lit cells. The grip
     sits where the pistol's does, so the same hold and reload animations fit."""
@@ -498,7 +569,8 @@ def build_heavy_pistol():
 
 BUILDERS = {"katana": build_katana, "pistol": build_pistol, "smg": build_smg, "sniper": build_sniper,
             "hammer": build_hammer, "heavy_pistol": build_heavy_pistol,
-            "volt_rifle": build_volt_rifle}
+            "volt_rifle": build_volt_rifle,
+            "shotgun": build_shotgun}
 
 
 def main():

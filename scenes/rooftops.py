@@ -593,6 +593,8 @@ PICKUPS = {
     10: (0.0, -27.0, LOW),     # heavy pistol: under the site's floor
     11: (-41.2, 0.0, HOME),    # volt rifle: inside each home, at the middle opening
     12: (41.2, 0.0, HOME),
+    19: (-49.9, 0.0, HOME),    # shotgun: behind the stair house in the middle of each home
+    20: (49.9, 0.0, HOME),
 }
 
 
