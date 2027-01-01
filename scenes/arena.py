@@ -758,6 +758,7 @@ def centre():
 # 1 to 4 are on the centre line, so equally far from the two teams; 1 and 2 on flat raised ground (z = HZ exactly). 5 and 6 are a
 # mirrored pair, one inside each team's yard at the middle exit, in full view of the spawns. 13 to 16 are two more in each
 # yard, at the south and north exits (the middle of the wall's gaps), mirrored too and clear of the spawns' 1.1 m reach.
+# 17 and 18 are the shotguns: on the middle line of each yard, 4 m behind the volt rifle, between the two rows of spawns.
 PICKUPS = {
     1: (0.0, 24.6),   # cliff path, south of the standing stones
     2: (0.0, 3.1),    # lighthouse rock, top of the front ramp
@@ -769,6 +770,8 @@ PICKUPS = {
     14: (40.5, -21.75),   # amber yard, the same
     15: (-40.5, 22.25),   # cyan yard, north exit
     16: (40.5, 22.25),    # amber yard, the same
+    17: (-45.0, 0.0),     # cyan yard, on the way to the middle exit
+    18: (45.0, 0.0),      # amber yard, the same
 }
 
 
